@@ -1162,6 +1162,58 @@ function sharedListOrder(lists) {
   return [...byOwner.keys()].sort((a, b) => a.localeCompare(b)).flatMap((k) => orderedLists(byOwner.get(k)));
 }
 
+// Liste als reiner Text (zum Einfügen z.B. in eine Nachricht): so, wie sie gerade angezeigt wird, also in der gewählten Sortierung,
+// ohne Knöpfe zum Bearbeiten, Löschen oder Verschieben. entries sind die bereits sortierten Einträge; from = nur die Bewertung dieser Person.
+function customListAsText(list, entries, from = '') {
+  const kind = customListType(list);
+  const lines = [list.title];
+  if (kind === 'double') lines.push('[X] = JA (ausgewählt), [✓] = OK (erledigt)');
+  lines.push('');
+  const all = voteParticipants(list);
+  const people = from ? all.filter((n) => voteSameName(n, from)) : all;
+  const showVotes = kind === 'rating' && list.voting === true && people.length > 0;
+  entries.forEach((e, i) => {
+    if (kind === 'check') {
+      lines.push(`${e.checked ? '☑' : '☐'} ${e.name}`);
+    } else if (kind === 'double') {
+      const by = jaSetter(list, e);
+      lines.push(`${by ? '[X]' : '[ ]'} ${e.ok ? '[✓]' : '[ ]'} ${e.name}${by ? ` – X von ${by}` : ''}`);
+    } else {
+      const votes = showVotes ? ` (${people.map((n) => { const o = VOTE_OPTIONS.find((x) => x.key === voteOf(e, n)); return `${n} ${o ? o.glyph : '–'}`; }).join(', ')})` : '';
+      lines.push(`${i + 1}. ${e.name}${Number.isFinite(e.rating) ? ` – ${e.rating}/10` : ''}${votes}`);
+    }
+  });
+  return lines.join('\n');
+}
+
+// Text in die Zwischenablage legen (neue Schnittstelle, sonst Ersatzweg über ein verstecktes Textfeld)
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch (err) { /* weiter mit dem Ersatzweg */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-1000px;left:0;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const done = document.execCommand('copy');
+    ta.remove();
+    return !!done;
+  } catch (err) {
+    return false;
+  }
+}
+
+async function copyCustomList(list, entries, from) {
+  if (!entries.length) { toast('Die Liste hat noch keine Einträge.'); return false; }
+  const ok = await copyTextToClipboard(customListAsText(list, entries, from));
+  toast(ok ? `Liste kopiert (${entries.length} ${entries.length === 1 ? 'Eintrag' : 'Einträge'}).` : 'Kopieren hat nicht geklappt.');
+  return ok;
+}
+
 // Eine eigene Liste um eine Stelle verschieben (dir = -1 nach oben, 1 nach unten). Beim ersten Verschieben bekommen
 // alle eigenen Listen feste Positionen. Nur der Besitzer kann seine Listen verschieben.
 async function moveCustomList(listId, dir) {
@@ -1625,7 +1677,10 @@ function renderCustomModalBody(list) {
   root.innerHTML = `
     <div class="modal-backdrop ${checkList ? 'cl-backdrop-compact' : ''}">
       <div class="modal-box custom-modal-box ${checkList ? 'cl-compact' : ''}" style="max-width:440px;width:92%;text-align:left;max-height:88vh;overflow-y:auto;">
-        <h3>${escapeHtml(list.title)}</h3>
+        <div class="cl-titlebar">
+          <h3>${escapeHtml(list.title)}</h3>
+          <button class="btn-icon" id="custom-copy-btn" title="Liste kopieren" aria-label="Liste in die Zwischenablage kopieren">📋</button>
+        </div>
         <div class="list-toolbar" style="justify-content:flex-start;gap:8px;margin-top:10px;">
           <label style="font-size:0.82rem;color:var(--text-muted);align-self:center;">Sortieren:</label>
           <select class="custom-sort-select" id="custom-sort-select">
@@ -1718,6 +1773,8 @@ function renderCustomModalBody(list) {
     });
   });
 
+  const copyBtn = document.getElementById('custom-copy-btn');
+  if (copyBtn) copyBtn.addEventListener('click', () => copyCustomList(list, entries, from));
   const clearJaBtn = document.getElementById('custom-clear-ja-btn');
   if (clearJaBtn) clearJaBtn.addEventListener('click', () => clearAllJa(list));
 

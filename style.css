@@ -1067,3 +1067,10 @@ textarea.important-input {
 #dishes-list .item-text { min-width: 0; overflow-wrap: anywhere; }   /* lange Namen brechen um, die Knöpfe bleiben in der Zeile */
 #dishes-list .list-item > .btn-icon { flex-shrink: 0; }
 .dish-cart { flex-shrink: 0; }
+
+/* Listenfenster: Titel mit Kopier-Knopf */
+.cl-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.cl-titlebar h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.cl-titlebar .btn-icon { flex-shrink: 0; }
+.cl-compact .cl-titlebar { margin: 14px 0 4px; }
+.cl-compact .cl-titlebar .btn-icon { width: 30px; height: 30px; font-size: 0.9rem; }
