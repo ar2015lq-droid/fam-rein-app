@@ -2001,6 +2001,86 @@ async function postSystemMessage(text, ideaSnapshot) {
   });
 }
 
+
+// ==========================================================
+// CHANGELOG (Aktuell -> ChangeLog) — Einträge von "ReinBot" + Nachrichten von Alex
+// ==========================================================
+const APP_VERSION = 'v49';
+const BOT_NAME = 'ReinBot';
+const BOT_COLOR = '#D98BB0';
+// ReinBot-Einträge stehen hier im Code (erscheinen mit jedem Update bei allen). Neue Einträge unten anhängen.
+const CHANGELOG_ENTRIES = [
+  { id: 'v48-kalender', version: 'v48', at: '2026-12-10T08:25:00+01:00',
+    text: 'Kalender: Neuer Knopf „Woche“ für die große Wochenansicht. Oben stehen Monat und KW, mit ‹ › springst du wochenweise. Das Wochenende ist jetzt heller. Tippe auf eine Tageszahl (Woche: auf den Tag-Kopf), um den Tag einzufärben – alle sehen die Farbe. Feiertage färben sich automatisch rot.' },
+  { id: 'v49-vorstellung', version: 'v49', at: '2026-12-10T08:40:00+01:00',
+    text: 'Hallo zusammen, ich bin ReinBot (rosa) und baue diese App mit Alex. Hier schreibe ich ab jetzt kurz auf, was sich geändert hat – immer mit der Versionsnummer.' },
+  { id: 'v49-changelog', version: 'v49', at: '2026-12-10T08:41:00+01:00',
+    text: 'Neu: Dieser Reiter „ChangeLog“. Alle können mitlesen, schreiben darf nur Alex.' }
+];
+
+let changelogDocs = [];
+let changelogOwnDocs = [];
+
+function subscribeChangelog() {
+  return db.collection('changelog').orderBy('createdAt').onSnapshot((snap) => {
+    changelogOwnDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    renderChangelog();
+  });
+}
+
+function changelogMerged() {
+  const bot = CHANGELOG_ENTRIES.map((e) => {
+    const ms = new Date(e.at).getTime();
+    return { id: 'bot-' + e.id, bot: true, author: BOT_NAME, version: e.version, text: e.text, _ms: ms, createdAt: { toDate: () => new Date(ms) } };
+  });
+  const own = changelogOwnDocs.map((m) => {
+    const ms = m.createdAt && m.createdAt.toDate ? m.createdAt.toDate().getTime() : Date.now();
+    return { ...m, bot: false, _ms: ms, createdAt: m.createdAt && m.createdAt.toDate ? m.createdAt : { toDate: () => new Date(ms) } };
+  });
+  return bot.concat(own).sort((a, b) => a._ms - b._ms);
+}
+
+function renderChangelog() {
+  const el = document.getElementById('changelog-scroll');
+  if (!el) return;
+  const bar = document.getElementById('changelog-input-bar');
+  if (bar) bar.style.display = currentUser && isAdmin(currentUser.name) ? '' : 'none';
+  const ver = document.getElementById('changelog-version');
+  if (ver) ver.textContent = `Aktueller Stand: ${APP_VERSION}`;
+  const wasAtBottom = (window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 60;
+  let prevDay = null;
+  el.innerHTML = changelogMerged().map((m) => {
+    const day = chatDayKey(m.createdAt);
+    const divider = day !== prevDay ? `<div class="chat-date"><span>${chatDayLabel(day)}</span></div>` : '';
+    prevDay = day;
+    const u = m.bot ? null : usersMap[(m.author || '').toLowerCase()];
+    const color = m.bot ? BOT_COLOR : (u ? userColor(u, 'color') : null);
+    const border = m.bot ? BOT_COLOR : (u ? userColor(u, 'border') : null);
+    const style = [color ? `--msg-text-color:${color}` : '', border ? `--msg-border-color:${border}` : ''].filter(Boolean).join(';');
+    const name = m.bot ? `🤖 ${BOT_NAME}` : escapeHtml(m.author || '');
+    const ver = m.bot && m.version ? `<span class="cl-version">${escapeHtml(m.version)}</span>` : '';
+    return divider + `<div class="chat-msg ${m.bot ? 'bot' : ''}" style="${style}">
+      <div class="msg-author">${name}${ver}</div>
+      <div>${escapeHtml(m.text)}</div>
+      <div class="msg-time">${formatTime(m.createdAt)}</div>
+    </div>`;
+  }).join('');
+  if (wasAtBottom && document.getElementById('aktuell-panel-changelog').classList.contains('active')) scrollChatToBottom();
+}
+
+async function sendChangelogMessage() {
+  if (!currentUser || !isAdmin(currentUser.name)) return;
+  const input = document.getElementById('changelog-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  try {
+    await db.collection('changelog').add({ text, author: currentUser.name, createdAt: FieldValue.serverTimestamp() });
+  } catch (err) { console.error(err); input.value = text; toast('Senden fehlgeschlagen: ' + err.message); }
+}
+document.getElementById('changelog-send-btn').addEventListener('click', sendChangelogMessage);
+document.getElementById('changelog-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChangelogMessage(); });
+
 // ==========================================================
 // KALENDER (Termine) — großer Monatskalender mit Serien
 // ==========================================================
@@ -2017,6 +2097,94 @@ function subscribeAppointments() {
     renderHomeTermine();
     if (currentScreen === 'aktuell') renderMonthCalendar();
   });
+}
+
+// ---------- Tagesfarben (für alle sichtbar, jeder darf sie setzen) ----------
+const DAY_COLOR_PALETTE = [
+  { key: '#D2645C', name: 'Rot' }, { key: '#E3A857', name: 'Gelb' }, { key: '#E08A3C', name: 'Orange' },
+  { key: '#86B96C', name: 'Grün' }, { key: '#74AFC6', name: 'Blau' }, { key: '#A692C4', name: 'Lila' },
+  { key: '#D98BB0', name: 'Rosa' }, { key: '#8A8F8F', name: 'Grau' }
+];
+const HOLIDAY_AUTO_COLOR = '#D2645C';
+let dayColorsMap = {}; // 'YYYY-MM-DD' -> { color, label }
+
+function subscribeDayColors() {
+  return db.collection('dayColors').onSnapshot((snap) => {
+    const m = {};
+    snap.docs.forEach((d) => { const v = d.data(); if (v && v.color) m[d.id] = { color: v.color, label: v.label || '' }; });
+    dayColorsMap = m;
+    if (currentScreen === 'aktuell') renderMonthCalendar();
+  });
+}
+
+// Liefert { color, label, auto } für einen Tag (manuell vor automatisch) oder null.
+function dayColorInfo(dateStr) {
+  const manual = dayColorsMap[dateStr];
+  if (manual) return { color: manual.color, label: manual.label, auto: false };
+  const h = getRLPHolidaysCached(parseDateStr(dateStr).getFullYear()).find((x) => x.date === dateStr);
+  if (h) return { color: HOLIDAY_AUTO_COLOR, label: '', auto: true };
+  return null;
+}
+function dayBgStyle(info) {
+  if (!info) return '';
+  const c = /^#[0-9A-Fa-f]{6}$/.test(info.color) ? info.color : '#8A8F8F';
+  return `background:${c};background:color-mix(in srgb, ${c} 48%, var(--cal-cell-bg));`;
+}
+
+function isoWeekInfo(dateStr) {
+  const d = parseDateStr(dateStr);
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dow = (t.getUTCDay() + 6) % 7; // Mo=0
+  t.setUTCDate(t.getUTCDate() - dow + 3); // Donnerstag der Woche
+  const isoYear = t.getUTCFullYear();
+  const jan4 = new Date(Date.UTC(isoYear, 0, 4));
+  const week = 1 + Math.round(((t - jan4) / 86400000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
+  return { week, isoYear };
+}
+function mondayOfDateStr(dateStr) {
+  const d = parseDateStr(dateStr);
+  return addDaysToDateStr(dateStr, -((d.getDay() + 6) % 7));
+}
+
+let calViewMode = 'month';
+try { if (localStorage.getItem('familienapp_calmode') === 'week') calViewMode = 'week'; } catch (e) {}
+let calWeekStart = mondayOfDateStr(todayStr());
+
+function openDayColorModal(dateStr) {
+  const root = document.getElementById('modal-root');
+  const cur = dayColorsMap[dateStr];
+  const d = parseDateStr(dateStr);
+  const wd = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][d.getDay()];
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box">
+        <h3>🎨 Tag einfärben</h3>
+        <p>${wd}, ${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}</p>
+        <div class="day-color-swatches" id="day-color-swatches">
+          ${DAY_COLOR_PALETTE.map((c) => `<button type="button" class="day-color-swatch ${cur && cur.color === c.key ? 'selected' : ''}" data-day-color="${c.key}" style="background:${c.key}" aria-label="${c.name}" title="${c.name}"></button>`).join('')}
+        </div>
+        <input type="text" id="day-color-label" maxlength="30" placeholder="Beschriftung (optional, z. B. Feiertag)" value="${escapeHtml(cur ? cur.label : '')}">
+        <div class="modal-actions" style="flex-direction:column;gap:8px;">
+          <button class="btn btn-secondary" id="day-color-reset-btn">Farbe entfernen</button>
+          <button class="btn btn-secondary" id="day-color-cancel-btn">Abbrechen</button>
+        </div>
+      </div>
+    </div>`;
+  let chosen = cur ? cur.color : null;
+  const sw = root.querySelectorAll('[data-day-color]');
+  const save = async () => {
+    const label = (document.getElementById('day-color-label').value || '').trim().slice(0, 30);
+    root.innerHTML = '';
+    try { await db.collection('dayColors').doc(dateStr).set({ color: chosen, label, updatedBy: currentUser ? currentUser.name : '' }); }
+    catch (err) { console.error(err); toast('Speichern fehlgeschlagen: ' + err.message); }
+  };
+  sw.forEach((b) => b.addEventListener('click', () => { chosen = b.dataset.dayColor; save(); }));
+  document.getElementById('day-color-reset-btn').addEventListener('click', async () => {
+    root.innerHTML = '';
+    try { await db.collection('dayColors').doc(dateStr).delete(); }
+    catch (err) { console.error(err); toast('Entfernen fehlgeschlagen: ' + err.message); }
+  });
+  document.getElementById('day-color-cancel-btn').addEventListener('click', () => { root.innerHTML = ''; });
 }
 
 function buildMultiColorBackground(colors) {
@@ -2231,11 +2399,97 @@ function getOccurrencesForDate(dateStr) {
   return results;
 }
 
+function calBarHtml(o) {
+  const bg = o.isFerien ? FERIEN_COLOR : (o.isBirthday ? BIRTHDAY_COLOR : buildMultiColorBackground(colorsForOccurrence(o)));
+  let label = o.title;
+  if (o.isSpanning && !o.allDay) label = '↔ ' + label;
+  else if (!o.allDay && !o.isSpanning) label = `${o.time || ''} ${label}`;
+  const tooltip = o.notes ? `${label} — ${o.notes}` : label;
+  const clickAttrs = (o.isHoliday || o.isFerien)
+    ? ''
+    : (o.isBirthday ? `data-birthday-info="${escapeHtml(label)}"` : `data-appt-id="${o.apptId}" data-appt-date="${o.occurrenceStart}"`);
+  const specialClass = o.isHoliday ? 'holiday' : (o.isFerien ? 'ferien' : (o.isBirthday ? 'birthday' : ''));
+  return `<div class="appt-bar ${(o.allDay || o.isSpanning) ? 'allday' : ''} ${specialClass}" style="background:${bg}" ${clickAttrs} title="${escapeHtml(tooltip)}">${escapeHtml(label)}</div>`;
+}
+
+function bindCalClicks(container) {
+  container.querySelectorAll('[data-appt-id]').forEach((bar) => {
+    bar.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const appt = appointmentsRaw.find((a) => a.id === bar.dataset.apptId);
+      if (appt) safeOpenAppointmentModal(appt, bar.dataset.apptDate);
+    });
+  });
+  container.querySelectorAll('[data-cal-day]').forEach((cell) => {
+    cell.addEventListener('click', () => safeOpenAppointmentModal(null, cell.dataset.calDay));
+  });
+  container.querySelectorAll('[data-birthday-info]').forEach((bar) => {
+    bar.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showInfoModal('🎂 Geburtstag', bar.dataset.birthdayInfo);
+    });
+  });
+  container.querySelectorAll('[data-day-color-open]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDayColorModal(el.dataset.dayColorOpen);
+    });
+  });
+}
+
+function renderCalendarTitle() {
+  const titleEl = document.getElementById('cal-month-title');
+  const toggle = document.getElementById('cal-view-toggle');
+  if (toggle) toggle.textContent = calViewMode === 'week' ? '📅 Monat' : '🗓️ Woche';
+  if (calViewMode === 'week') {
+    const a = parseDateStr(calWeekStart);
+    const b = parseDateStr(addDaysToDateStr(calWeekStart, 6));
+    const kw = isoWeekInfo(calWeekStart).week;
+    let mon = `${MONTH_LABELS_DE[a.getMonth()]} ${a.getFullYear()}`;
+    if (a.getMonth() !== b.getMonth()) {
+      mon = a.getFullYear() === b.getFullYear()
+        ? `${MONTH_LABELS_DE[a.getMonth()]} / ${MONTH_LABELS_DE[b.getMonth()]} ${b.getFullYear()}`
+        : `${MONTH_LABELS_DE[a.getMonth()]} ${a.getFullYear()} / ${MONTH_LABELS_DE[b.getMonth()]} ${b.getFullYear()}`;
+    }
+    titleEl.innerHTML = `<span class="cal-title-main">${escapeHtml(mon)}</span><span class="cal-title-kw">KW ${kw}</span>`;
+  } else {
+    titleEl.textContent = `${MONTH_LABELS_DE[calendarViewMonth]} ${calendarViewYear}`;
+  }
+}
+
+function renderWeekCalendar() {
+  const wrap = document.getElementById('week-cal');
+  if (!wrap) return;
+  const today = todayStr();
+  const names = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+  let html = '';
+  for (let i = 0; i < 7; i++) {
+    const dateStr = addDaysToDateStr(calWeekStart, i);
+    const d = parseDateStr(dateStr);
+    const occ = getOccurrencesForDate(dateStr);
+    const info = dayColorInfo(dateStr);
+    const weekend = i >= 5;
+    const label = info && info.label ? `<span class="week-day-label">${escapeHtml(info.label)}</span>` : '';
+    html += `<div class="week-day ${weekend ? 'weekend' : ''} ${dateStr === today ? 'today' : ''}" data-cal-day="${dateStr}" style="${dayBgStyle(info)}">
+      <button type="button" class="week-day-head" data-day-color-open="${dateStr}" title="Tag einfärben">
+        <span class="week-day-name">${names[i]}</span><span class="week-day-num">${d.getDate()}.${d.getMonth() + 1}.</span>${label}
+      </button>
+      <div class="week-day-body">${occ.map(calBarHtml).join('') || '<div class="week-empty">–</div>'}</div>
+    </div>`;
+  }
+  wrap.innerHTML = html;
+  bindCalClicks(wrap);
+}
+
 function renderMonthCalendar() {
   const grid = document.getElementById('month-cal-grid');
-  const titleEl = document.getElementById('cal-month-title');
   if (!grid) return;
-  titleEl.textContent = `${MONTH_LABELS_DE[calendarViewMonth]} ${calendarViewYear}`;
+  const monthWrap = document.getElementById('month-cal-wrap');
+  const weekWrap = document.getElementById('week-cal');
+  if (monthWrap) monthWrap.style.display = calViewMode === 'week' ? 'none' : '';
+  if (weekWrap) weekWrap.style.display = calViewMode === 'week' ? '' : 'none';
+  renderCalendarTitle();
+  if (calViewMode === 'week') { renderWeekCalendar(); return; }
   const firstDay = new Date(calendarViewYear, calendarViewMonth, 1);
   const startOffset = (firstDay.getDay() + 6) % 7;
   const daysInMonth = new Date(calendarViewYear, calendarViewMonth + 1, 0).getDate();
@@ -2247,41 +2501,17 @@ function renderMonthCalendar() {
     const dateStr = `${calendarViewYear}-${String(calendarViewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const occ = getOccurrencesForDate(dateStr);
     const isToday = dateStr === today;
-    const bars = occ.map((o) => {
-      const bg = o.isFerien ? FERIEN_COLOR : (o.isBirthday ? BIRTHDAY_COLOR : buildMultiColorBackground(colorsForOccurrence(o)));
-      let label = o.title;
-      if (o.isSpanning && !o.allDay) label = '↔ ' + label;
-      else if (!o.allDay && !o.isSpanning) label = `${o.time || ''} ${label}`;
-      const tooltip = o.notes ? `${label} — ${o.notes}` : label;
-      const clickAttrs = (o.isHoliday || o.isFerien)
-        ? ''
-        : (o.isBirthday ? `data-birthday-info="${escapeHtml(label)}"` : `data-appt-id="${o.apptId}" data-appt-date="${o.occurrenceStart}"`);
-      const specialClass = o.isHoliday ? 'holiday' : (o.isFerien ? 'ferien' : (o.isBirthday ? 'birthday' : ''));
-      return `<div class="appt-bar ${(o.allDay || o.isSpanning) ? 'allday' : ''} ${specialClass}" style="background:${bg}" ${clickAttrs} title="${escapeHtml(tooltip)}">${escapeHtml(label)}</div>`;
-    }).join('');
-    html += `<div class="month-cal-cell ${isToday ? 'today' : ''}" data-cal-day="${dateStr}">
-      <div class="month-cal-daynum">${day}</div>
+    const dow = (startOffset + day - 1) % 7;
+    const weekend = dow >= 5;
+    const info = dayColorInfo(dateStr);
+    const bars = occ.map(calBarHtml).join('');
+    html += `<div class="month-cal-cell ${isToday ? 'today' : ''} ${weekend ? 'weekend' : ''}" data-cal-day="${dateStr}" style="${dayBgStyle(info)}">
+      <div class="month-cal-daynum" data-day-color-open="${dateStr}" title="Tag einfärben">${day}</div>
       ${bars}
     </div>`;
   }
   grid.innerHTML = html;
-
-  grid.querySelectorAll('[data-appt-id]').forEach((bar) => {
-    bar.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const appt = appointmentsRaw.find((a) => a.id === bar.dataset.apptId);
-      if (appt) safeOpenAppointmentModal(appt, bar.dataset.apptDate);
-    });
-  });
-  grid.querySelectorAll('[data-cal-day]').forEach((cell) => {
-    cell.addEventListener('click', () => safeOpenAppointmentModal(null, cell.dataset.calDay));
-  });
-  grid.querySelectorAll('[data-birthday-info]').forEach((bar) => {
-    bar.addEventListener('click', (e) => {
-      e.stopPropagation();
-      showInfoModal('🎂 Geburtstag', bar.dataset.birthdayInfo);
-    });
-  });
+  bindCalClicks(grid);
 }
 
 function showInfoModal(title, text) {
@@ -2300,13 +2530,37 @@ function showInfoModal(title, text) {
 }
 
 document.getElementById('cal-prev-btn').addEventListener('click', () => {
-  calendarViewMonth--;
-  if (calendarViewMonth < 0) { calendarViewMonth = 11; calendarViewYear--; }
+  if (calViewMode === 'week') {
+    calWeekStart = addDaysToDateStr(calWeekStart, -7);
+  } else {
+    calendarViewMonth--;
+    if (calendarViewMonth < 0) { calendarViewMonth = 11; calendarViewYear--; }
+  }
   renderMonthCalendar();
 });
 document.getElementById('cal-next-btn').addEventListener('click', () => {
-  calendarViewMonth++;
-  if (calendarViewMonth > 11) { calendarViewMonth = 0; calendarViewYear++; }
+  if (calViewMode === 'week') {
+    calWeekStart = addDaysToDateStr(calWeekStart, 7);
+  } else {
+    calendarViewMonth++;
+    if (calendarViewMonth > 11) { calendarViewMonth = 0; calendarViewYear++; }
+  }
+  renderMonthCalendar();
+});
+document.getElementById('cal-view-toggle').addEventListener('click', () => {
+  if (calViewMode === 'month') {
+    calViewMode = 'week';
+    // Woche passend zum angezeigten Monat: aktueller Monat -> heutige Woche, sonst 1. des Monats
+    const now = new Date();
+    const sameMonth = now.getFullYear() === calendarViewYear && now.getMonth() === calendarViewMonth;
+    calWeekStart = mondayOfDateStr(sameMonth ? todayStr() : `${calendarViewYear}-${String(calendarViewMonth + 1).padStart(2, '0')}-01`);
+  } else {
+    calViewMode = 'month';
+    const m = parseDateStr(addDaysToDateStr(calWeekStart, 3)); // Donnerstag bestimmt den Monat
+    calendarViewYear = m.getFullYear();
+    calendarViewMonth = m.getMonth();
+  }
+  try { localStorage.setItem('familienapp_calmode', calViewMode); } catch (e) {}
   renderMonthCalendar();
 });
 function safeOpenAppointmentModal(existingAppt, dateStr) {
@@ -7850,7 +8104,7 @@ async function exportBackup() {
   try {
     const data = { exportedAt: new Date().toISOString(), exportedBy: currentUser.name };
 
-    const simpleCollections = ['shopping', 'tasks', 'chat', 'ideas', 'dailyActivity', 'meals', 'sickDays', 'users', 'settings', 'dishes', 'appointments', 'nerdEntries', 'birthdays', 'gymDays', 'games', 'gameStats', 'tournaments', 'groupGames', 'sudokuProgress', 'sudokuStats'];
+    const simpleCollections = ['shopping', 'tasks', 'chat', 'ideas', 'dailyActivity', 'meals', 'sickDays', 'users', 'settings', 'dishes', 'appointments', 'nerdEntries', 'birthdays', 'dayColors', 'changelog', 'gymDays', 'games', 'gameStats', 'tournaments', 'groupGames', 'sudokuProgress', 'sudokuStats'];
     for (const col of simpleCollections) {
       const snap = await db.collection(col).get();
       data[col] = snap.docs.map((d) => ({ id: d.id, ...sanitizeForExport(d.data()) }));
@@ -7925,6 +8179,10 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
     }
     if (btn.dataset.tab === 'aktuell-panel-kalender') {
       renderMonthCalendar();
+    }
+    if (btn.dataset.tab === 'aktuell-panel-changelog') {
+      renderChangelog();
+      scrollChatToBottom();
     }
     if (btn.dataset.tab === 'aktuell-panel-gym') {
       onGymTabOpened();
@@ -8056,6 +8314,8 @@ function startAppListeners() {
   unsubscribers.push(subscribeCustomLists());
   migrateNerdListsOnce();
   unsubscribers.push(subscribeAppointments());
+  unsubscribers.push(subscribeDayColors());
+  unsubscribers.push(subscribeChangelog());
   unsubscribers.push(subscribeChat());
   unsubscribers.push(subscribeIdeas());
   unsubscribers.push(...subscribeAccounts());

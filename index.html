@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Familie">
-<link rel="stylesheet" href="style.css?v=40">
+<link rel="stylesheet" href="style.css?v=42">
 </head>
 <body>
 
@@ -170,6 +170,7 @@
       <div class="tabs tab-group" id="aktuell-tab-group">
         <button class="tab-btn active" data-tab="aktuell-panel-chat">💬 Chat</button>
         <button class="tab-btn" data-tab="aktuell-panel-kalender" data-track-visit="kalender">📅 Kalender</button>
+        <button class="tab-btn" data-tab="aktuell-panel-changelog">📝 ChangeLog</button>
         <button class="tab-btn" data-tab="aktuell-panel-gym" id="gym-tab-btn" style="display:none;">🏋️ Gym</button>
       </div>
 
@@ -181,18 +182,30 @@
         </div>
       </div>
 
-      <div class="tab-panel" id="aktuell-panel-kalender">
-        <div class="cal-header" style="margin-bottom:14px;">
-          <button class="cal-nav-btn" id="cal-prev-btn">‹</button>
-          <span class="cal-title" id="cal-month-title" style="font-size:1.05rem;">Monat Jahr</span>
-          <button class="cal-nav-btn" id="cal-next-btn">›</button>
+      <div class="tab-panel" id="aktuell-panel-changelog">
+        <div class="section-note" id="changelog-version"></div>
+        <div id="changelog-scroll" class="changelog-scroll"></div>
+        <div class="chat-input-bar" id="changelog-input-bar" style="display:none;">
+          <input type="text" id="changelog-input" placeholder="Nachricht (nur Alex)">
+          <button class="chat-send-btn" id="changelog-send-btn">➤</button>
         </div>
-        <div class="month-cal-wrap">
+      </div>
+
+      <div class="tab-panel" id="aktuell-panel-kalender">
+        <div class="cal-toolbar"><button class="btn btn-secondary" id="cal-view-toggle" type="button">🗓️ Woche</button></div>
+        <div class="cal-header" style="margin-bottom:14px;">
+          <button class="cal-nav-btn" id="cal-prev-btn" aria-label="Zurück">‹</button>
+          <span class="cal-title" id="cal-month-title" style="font-size:1.05rem;">Monat Jahr</span>
+          <button class="cal-nav-btn" id="cal-next-btn" aria-label="Weiter">›</button>
+        </div>
+        <div class="month-cal-wrap" id="month-cal-wrap">
           <div class="month-cal-weekdays">
             <div>Mo</div><div>Di</div><div>Mi</div><div>Do</div><div>Fr</div><div>Sa</div><div>So</div>
           </div>
           <div class="month-cal-grid" id="month-cal-grid"></div>
         </div>
+        <div class="week-cal" id="week-cal" style="display:none;"></div>
+        <div class="section-note" style="margin-top:10px;">Tipp: Tippe auf die Tageszahl (Monat) bzw. auf den Tag-Kopf (Woche), um den Tag einzufärben, z. B. für Feiertage. Die Farbe sehen alle.</div>
         <button class="btn btn-primary" id="add-appointment-btn" onclick="window.handleAddAppointmentClick && window.handleAddAppointmentClick()" style="margin-top:16px;">+ Termin hinzufügen</button>
       </div>
 
@@ -450,6 +463,6 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
 <script src="firebase-config.js"></script>
-<script src="app.js?v=47"></script>
+<script src="app.js?v=49"></script>
 </body>
 </html>
