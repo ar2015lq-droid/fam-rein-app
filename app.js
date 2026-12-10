@@ -77,6 +77,55 @@ function confirmModal(title, text, confirmLabel = 'Löschen') {
 // LOGIN / IDENTITY
 // ==========================================================
 
+// ---------- Nutzer-Icons (kleines Emoji vor dem Namen) ----------
+const USER_ICONS = ['🦊', '🐻', '🐼', '🦁', '🐯', '🐸', '🐵', '🐧', '🦉', '🐺', '🦄', '🐢', '🐙', '🦋', '🐝', '🐶', '🐱', '🐰', '🐨', '🐷', '🦔', '🦦', '🐬', '🦈', '🦅', '👾', '👻', '🐉', '🧙', '🦸', '🥷', '🧛', '🧜', '👽', '🧚', '🧞', '🦖', '🎃', '🧟', '🌻', '🌵', '🍀', '🌈', '🔥', '⚡', '🌙', '☀️', '❄️', '🌊', '🌸', '🍄', '🌴', '🍁', '🪐', '☁️', '🍕', '🍩', '🍓', '🍉', '🥑', '🍪', '🍔', '🍟', '🌮', '🍦', '🍒', '🍋', '🥐', '🍿', '🧁', '🍫', '☕', '🍌', '🥨', '🍇', '⚽', '🎸', '🚀', '🏀', '🎾', '🏓', '🎧', '🎤', '🎹', '🚲', '🏄', '🎣', '🎳', '🎻', '🥁', '💎', '👑', '🧲', '🔮', '🎩', '🕶️', '🛸', '⛵', '🏰', '🪁'];
+function userIcon(name) {
+  const u = usersMap[(name || '').toLowerCase()];
+  return u && u.icon && USER_ICONS.includes(u.icon) ? u.icon : '';
+}
+// Name (HTML-sicher) mit Icon davor, falls gesetzt
+function nameWithIcon(name) {
+  const i = userIcon(name);
+  return (i ? i + ' ' : '') + escapeHtml(name);
+}
+function openIconPicker(userName) {
+  const root = document.getElementById('modal-root');
+  const u = usersMap[(userName || '').toLowerCase()];
+  if (!u) return;
+  const cur = userIcon(u.name);
+  const forOther = !currentUser || u.name !== currentUser.name;
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box icon-picker-box">
+        <h3>${forOther ? 'Icon für ' + escapeHtml(u.name) : 'Dein Icon'}</h3>
+        <div class="icon-grid">
+          ${USER_ICONS.map((ic) => `<button type="button" class="icon-opt ${ic === cur ? 'selected' : ''}" data-pick-icon="${ic}">${ic}</button>`).join('')}
+        </div>
+        <div class="modal-actions" style="flex-direction:column;gap:8px;">
+          <button class="btn btn-secondary" id="icon-none-btn">Kein Icon</button>
+          <button class="btn btn-secondary" id="icon-cancel-btn">Abbrechen</button>
+        </div>
+      </div>
+    </div>`;
+  const save = async (icon) => {
+    root.innerHTML = '';
+    try {
+      if (icon) await db.collection('users').doc(u.id).update({ icon });
+      else await db.collection('users').doc(u.id).update({ icon: FieldValue.delete() });
+    } catch (err) { console.error(err); toast('Speichern fehlgeschlagen: ' + err.message); }
+  };
+  root.querySelectorAll('[data-pick-icon]').forEach((b) => b.addEventListener('click', () => save(b.dataset.pickIcon)));
+  document.getElementById('icon-none-btn').addEventListener('click', () => save(null));
+  document.getElementById('icon-cancel-btn').addEventListener('click', () => { root.innerHTML = ''; });
+}
+function renderMyIconButton() {
+  const b = document.getElementById('settings-icon-btn');
+  if (!b || !currentUser) return;
+  const i = userIcon(currentUser.name);
+  b.textContent = `🙂 Mein Icon${i ? ': ' + i : ' wählen'}`;
+}
+document.getElementById('settings-icon-btn').addEventListener('click', () => { if (currentUser) openIconPicker(currentUser.name); });
+
 function userColor(userData, kind /* 'color' | 'border' */) {
   if (!userData) return null;
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
@@ -222,6 +271,9 @@ function applyUserTheme() {
   renderIdeas(lastIdeaDocs);
   renderKonto();
   renderAdminUsers();
+  renderChangelog();
+  renderCustomLists();
+  renderMyIconButton();
 }
 
 function initDarkModePreference() {
@@ -526,7 +578,7 @@ function renderShopping() {
         <div class="list-item ${item.checked ? 'done' : ''}">
           <div class="item-check ${item.checked ? 'checked' : ''}" data-id="${item.id}" data-checked="${item.checked ? '1' : '0'}">${item.checked ? '✓' : ''}</div>
           <div class="item-text">${escapeHtml(item.text)}</div>
-          <span class="shop-by" style="color:${color}"${fromDish ? ` title="${escapeHtml('Aus dem Gericht: ' + item.fromDish)}"` : ''}>(${escapeHtml(by)})</span>
+          <span class="shop-by" style="color:${color}"${fromDish ? ` title="${escapeHtml('Aus dem Gericht: ' + item.fromDish)}"` : ''}>(${nameWithIcon(by)})</span>
           ${arrows}
         </div>`;
   }).join('');
@@ -617,7 +669,7 @@ function renderTasks() {
       <div class="item-check ${t.done ? 'checked' : ''}" data-id="${t.id}" data-checked="${t.done ? '1' : '0'}">${t.done ? '✓' : ''}</div>
       <div style="flex:1;">
         <div class="item-text">${escapeHtml(t.text)}</div>
-        <div class="item-meta">für <span style="${assigneeColor ? `color:${assigneeColor};font-weight:600;` : ''}">${escapeHtml(t.assignedTo || '–')}</span>${t.dueDate ? `<span class="task-due ${isOverdue ? 'overdue' : ''}">${isOverdue ? '⚠️ ' : '📅 '}${dueLabel}</span>` : ''}</div>
+        <div class="item-meta">für <span style="${assigneeColor ? `color:${assigneeColor};font-weight:600;` : ''}">${nameWithIcon(t.assignedTo || '–')}</span>${t.dueDate ? `<span class="task-due ${isOverdue ? 'overdue' : ''}">${isOverdue ? '⚠️ ' : '📅 '}${dueLabel}</span>` : ''}</div>
       </div>
       ${isAdmin(currentUser.name) ? `<button class="btn-icon" data-delete-id="${t.id}" title="Löschen">🗑️</button>` : ''}
     </div>`;
@@ -653,7 +705,7 @@ function renderHomeAufgaben() {
   document.getElementById('home-aufgaben-content').innerHTML = open.map((t) => {
     const u = usersMap[(t.assignedTo || '').toLowerCase()];
     const color = (u && userColor(u, 'color')) || 'var(--text-muted)';
-    return `<div class="aufgaben-row ${isMine(t) ? 'mine' : ''}"><span class="aufgaben-dot" style="background:${color}"></span><span class="aufgaben-text">${escapeHtml(t.text)}</span><span class="aufgaben-who" style="color:${color}">${escapeHtml(t.assignedTo || '–')}</span></div>`;
+    return `<div class="aufgaben-row ${isMine(t) ? 'mine' : ''}"><span class="aufgaben-dot" style="background:${color}"></span><span class="aufgaben-text">${escapeHtml(t.text)}</span><span class="aufgaben-who" style="color:${color}">${nameWithIcon(t.assignedTo || '–')}</span></div>`;
   }).join('');
 }
 
@@ -1425,7 +1477,7 @@ function renderCustomLists() {
     <div class="custom-list-card">
       <div style="flex:1;">
         <div class="item-text">${escapeHtml(l.title)}</div>
-        <div class="item-meta">von <span style="${ownerColor ? `color:${ownerColor};font-weight:600;` : ''}">${escapeHtml(l.owner)}</span>${isCheckList(l) ? ' · ' + CUSTOM_LIST_TYPES[customListType(l)].label + (customListType(l) === 'double' ? ' (JA / OK)' : '') : (l.voting ? ' · du kannst bewerten (+ ○ −)' : '')}</div>
+        <div class="item-meta">von <span style="${ownerColor ? `color:${ownerColor};font-weight:600;` : ''}">${nameWithIcon(l.owner)}</span>${isCheckList(l) ? ' · ' + CUSTOM_LIST_TYPES[customListType(l)].label + (customListType(l) === 'double' ? ' (JA / OK)' : '') : (l.voting ? ' · du kannst bewerten (+ ○ −)' : '')}</div>
       </div>
       <button class="btn btn-secondary btn-small" data-open-list="${l.id}">Öffnen</button>
     </div>`;
@@ -1650,7 +1702,7 @@ function renderCustomModalBody(list) {
     </div>` : (() => {
       const ownerData = usersMap[list.owner.toLowerCase()];
       const ownerColor = ownerData ? userColor(ownerData, 'color') : null;
-      return `<div class="section-note" style="margin-top:16px;">Besitzer: <span style="${ownerColor ? `color:${ownerColor};font-weight:600;` : ''}">${escapeHtml(list.owner)}</span></div>`;
+      return `<div class="section-note" style="margin-top:16px;">Besitzer: <span style="${ownerColor ? `color:${ownerColor};font-weight:600;` : ''}">${nameWithIcon(list.owner)}</span></div>`;
     })();
 
   const commentsHtml = activeCustomComments.length ? activeCustomComments.map((c) => {
@@ -1660,7 +1712,7 @@ function renderCustomModalBody(list) {
     return `
     <div class="custom-comment" style="${borderColor ? `border:2px solid ${borderColor};` : ''}">
       <div class="comment-head">
-        <span class="comment-author" style="${textColor ? `color:${textColor};` : ''}">${escapeHtml(c.author)}</span>
+        <span class="comment-author" style="${textColor ? `color:${textColor};` : ''}">${nameWithIcon(c.author)}</span>
         <span class="comment-time">${formatTime(c.createdAt)}</span>
       </div>
       <div class="comment-text">${escapeHtml(c.text)}</div>
@@ -1975,7 +2027,7 @@ function renderChatMessage(m) {
     ].filter(Boolean).join(';');
     return `
       <div class="chat-msg" style="${styleAttr}">
-        <div class="msg-author">${escapeHtml(m.author)}</div>
+        <div class="msg-author">${nameWithIcon(m.author)}</div>
         <div>${escapeHtml(m.text)}</div>
         <div class="msg-time">${formatTime(m.createdAt)}</div>
       </div>`;
@@ -2005,7 +2057,7 @@ async function postSystemMessage(text, ideaSnapshot) {
 // ==========================================================
 // CHANGELOG (Aktuell -> ChangeLog) — Einträge von "ReinBot" + Nachrichten von Alex
 // ==========================================================
-const APP_VERSION = 'v49';
+const APP_VERSION = 'v50';
 const BOT_NAME = 'ReinBot';
 const BOT_COLOR = '#D98BB0';
 // ReinBot-Einträge stehen hier im Code (erscheinen mit jedem Update bei allen). Neue Einträge unten anhängen.
@@ -2015,7 +2067,9 @@ const CHANGELOG_ENTRIES = [
   { id: 'v49-vorstellung', version: 'v49', at: '2026-12-10T08:40:00+01:00',
     text: 'Hallo zusammen, ich bin ReinBot (rosa) und baue diese App mit Alex. Hier schreibe ich ab jetzt kurz auf, was sich geändert hat – immer mit der Versionsnummer.' },
   { id: 'v49-changelog', version: 'v49', at: '2026-12-10T08:41:00+01:00',
-    text: 'Neu: Dieser Reiter „ChangeLog“. Alle können mitlesen, schreiben darf nur Alex.' }
+    text: 'Neu: Dieser Reiter „ChangeLog“. Alle können mitlesen, schreiben darf nur Alex.' },
+  { id: 'v50-icons', version: 'v50', at: '2026-12-10T08:50:00+01:00',
+    text: 'Neu: Jeder kann sich ein kleines Icon vor den Namen setzen (100 zur Auswahl). Einstellungen → „Mein Icon wählen“. Es erscheint im Chat, ChangeLog, bei Aufgaben, Einkaufen, Listen, Ideen, Konto und in den Spielen. Alex kann Icons auch für andere im Admin-Bereich setzen.' }
 ];
 
 let changelogDocs = [];
@@ -2057,7 +2111,7 @@ function renderChangelog() {
     const color = m.bot ? BOT_COLOR : (u ? userColor(u, 'color') : null);
     const border = m.bot ? BOT_COLOR : (u ? userColor(u, 'border') : null);
     const style = [color ? `--msg-text-color:${color}` : '', border ? `--msg-border-color:${border}` : ''].filter(Boolean).join(';');
-    const name = m.bot ? `🤖 ${BOT_NAME}` : escapeHtml(m.author || '');
+    const name = m.bot ? `🤖 ${BOT_NAME}` : nameWithIcon(m.author || '');
     const ver = m.bot && m.version ? `<span class="cl-version">${escapeHtml(m.version)}</span>` : '';
     return divider + `<div class="chat-msg ${m.bot ? 'bot' : ''}" style="${style}">
       <div class="msg-author">${name}${ver}</div>
@@ -2842,7 +2896,7 @@ function renderIdeas(docs) {
     return `
       <div class="idea-card">
         <div class="idea-head">
-          <span class="idea-author" style="${color ? `color:${color}` : ''}">${escapeHtml(idea.author)}</span>
+          <span class="idea-author" style="${color ? `color:${color}` : ''}">${nameWithIcon(idea.author)}</span>
           <span class="idea-time">${formatTime(idea.createdAt)}</span>
         </div>
         <div class="idea-text">${escapeHtml(idea.text)}</div>
@@ -2972,7 +3026,7 @@ function renderKonto() {
     return `
       <div class="account-card" style="${color ? `--user-color:${color}` : ''}">
         <div class="account-head">
-          <span class="account-name">${escapeHtml(name)}</span>
+          <span class="account-name">${nameWithIcon(name)}</span>
           <span class="account-balance ${balance < 0 ? 'negative' : ''}">${balance.toFixed(2).replace('.', ',')} €</span>
         </div>
         ${tx.length ? tx.map((t) => `
@@ -5345,7 +5399,7 @@ function gameLabel(g) {
 function coloredNameHtml(name) {
   const u = usersMap[(name || '').toLowerCase()];
   const color = u ? userColor(u, 'color') : null;
-  return `<span style="${color ? `color:${color};` : ''}font-weight:700;">${escapeHtml(name)}</span>`;
+  return `<span style="${color ? `color:${color};` : ''}font-weight:700;">${nameWithIcon(name)}</span>`;
 }
 
 function canonicalUserName(lower) {
@@ -7860,11 +7914,15 @@ function renderAdminUsers() {
           ${colorFieldHtml(u, 'colorDark', 'Farbe (Dunkel)')}
           ${colorFieldHtml(u, 'borderDark', 'Rahmen (Dunkel)')}
         </div>
+        <button class="btn btn-secondary btn-small" data-set-user-icon="${escapeHtml(u.name)}">🙂 Icon ändern${userIcon(u.name) ? ': ' + userIcon(u.name) : ''}</button>
         ${u.name !== ADMIN_NAME ? `<button class="btn btn-danger btn-small" data-delete-user="${escapeHtml(u.name)}">🗑️ Nutzer löschen</button>` : ''}
       </div>` : ''}
     </div>`;
   }).join('');
 
+  el.querySelectorAll('[data-set-user-icon]').forEach((btn) => {
+    btn.addEventListener('click', () => openIconPicker(btn.dataset.setUserIcon));
+  });
   el.querySelectorAll('[data-toggle-user]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.toggleUser.toLowerCase();

@@ -1104,3 +1104,10 @@ textarea.important-input {
 .chat-msg.bot { background: color-mix(in srgb, #D98BB0 14%, var(--surface)); }
 .cl-version { margin-left: 8px; font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: #D98BB0; color: #3A1B2B; vertical-align: middle; }
 #changelog-input { font-size: 16px; min-width: 0; }
+
+/* ---------- Nutzer-Icons ---------- */
+.icon-picker-box { max-height: 86vh; overflow-y: auto; overflow-x: hidden; }
+.icon-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 10px 0 14px; }
+.icon-opt { font-size: 1.6rem; line-height: 1; padding: 8px 0; border-radius: 10px; border: 2px solid transparent; background: var(--surface-alt); cursor: pointer; }
+.icon-opt.selected { border-color: var(--accent-gold); }
+#settings-item-icon { margin-bottom: 8px; }
