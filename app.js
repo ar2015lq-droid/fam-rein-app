@@ -2057,7 +2057,7 @@ async function postSystemMessage(text, ideaSnapshot) {
 // ==========================================================
 // CHANGELOG (Aktuell -> ChangeLog) — Einträge von "ReinBot" + Nachrichten von Alex
 // ==========================================================
-const APP_VERSION = 'v50';
+const APP_VERSION = 'v51';
 const BOT_NAME = 'ReinBot';
 const BOT_COLOR = '#D98BB0';
 // ReinBot-Einträge stehen hier im Code (erscheinen mit jedem Update bei allen). Neue Einträge unten anhängen.
@@ -2069,7 +2069,9 @@ const CHANGELOG_ENTRIES = [
   { id: 'v49-changelog', version: 'v49', at: '2026-12-10T08:41:00+01:00',
     text: 'Neu: Dieser Reiter „ChangeLog“. Alle können mitlesen, schreiben darf nur Alex.' },
   { id: 'v50-icons', version: 'v50', at: '2026-12-10T08:50:00+01:00',
-    text: 'Neu: Jeder kann sich ein kleines Icon vor den Namen setzen (100 zur Auswahl). Einstellungen → „Mein Icon wählen“. Es erscheint im Chat, ChangeLog, bei Aufgaben, Einkaufen, Listen, Ideen, Konto und in den Spielen. Alex kann Icons auch für andere im Admin-Bereich setzen.' }
+    text: 'Neu: Jeder kann sich ein kleines Icon vor den Namen setzen (100 zur Auswahl). Einstellungen → „Mein Icon wählen“. Es erscheint im Chat, ChangeLog, bei Aufgaben, Einkaufen, Listen, Ideen, Konto und in den Spielen. Alex kann Icons auch für andere im Admin-Bereich setzen.' },
+  { id: 'v51-gym', version: 'v51', at: '2026-12-21T13:30:00+01:00',
+    text: 'Gym-Kalender mit zwei Stufen: Ein Tipp auf einen Tag macht ihn orange (geplant), der zweite Tipp grün (erledigt), ein dritter Tipp leert ihn wieder. Bereits eingetragene Tage bleiben grün. Geplante Tage zählen erst als Trainingstag, wenn sie grün sind.' }
 ];
 
 let changelogDocs = [];
@@ -7427,7 +7429,8 @@ document.getElementById('games-back-btn').addEventListener('click', () => {
 // ==========================================================
 
 let gymSettings = { allowedUsers: [], targets: {} }; // targets: lowercase username -> Zieltage (1-31)
-let gymDaysMap = {};     // lowercase username -> array of 'YYYY-MM-DD'
+let gymDaysMap = {};     // lowercase username -> erledigte Tage 'YYYY-MM-DD'
+let gymPlannedMap = {};  // lowercase username -> geplante Tage (orange)
 let gymMonthState = {};  // lowercase username -> { year, month }
 
 function subscribeGymSettings() {
@@ -7445,9 +7448,14 @@ function subscribeGymSettings() {
 
 function subscribeGymDays() {
   return db.collection('gymDays').onSnapshot((snap) => {
-    const map = {};
-    snap.forEach((doc) => { map[doc.id.toLowerCase()] = doc.data().dates || []; });
+    const map = {}; const planned = {};
+    snap.forEach((doc) => {
+      const d = doc.data();
+      map[doc.id.toLowerCase()] = d.dates || [];
+      planned[doc.id.toLowerCase()] = d.planned || [];
+    });
     gymDaysMap = map;
+    gymPlannedMap = planned;
     renderGym();
   });
 }
@@ -7493,7 +7501,7 @@ function gymCountForMonth(dates, year, month) {
   return dates.filter((d) => d.startsWith(prefix)).length;
 }
 
-function buildGymGridHtml(userName, year, month, dateSet) {
+function buildGymGridHtml(userName, year, month, dateSet, plannedSet) {
   const firstDay = new Date(year, month, 1);
   const startOffset = (firstDay.getDay() + 6) % 7;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -7504,8 +7512,9 @@ function buildGymGridHtml(userName, year, month, dateSet) {
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     const trained = dateSet.has(dateStr);
+    const planned = !trained && !!plannedSet && plannedSet.has(dateStr);
     const isToday = dateStr === today;
-    cells += `<div class="cal-cell ${trained ? 'trained' : ''} ${isToday ? 'today' : ''}" data-gym-day="${dateStr}" data-gym-user="${escapeHtml(userName)}">${day}</div>`;
+    cells += `<div class="cal-cell ${trained ? 'trained' : ''} ${planned ? 'planned' : ''} ${isToday ? 'today' : ''}" data-gym-day="${dateStr}" data-gym-user="${escapeHtml(userName)}">${day}</div>`;
   }
   return `<div class="cal-grid-wrap"><div class="cal-grid">${cells}</div></div>`;
 }
@@ -7529,6 +7538,8 @@ function renderGym() {
     const { year, month } = gymMonthState[key];
     const dates = gymDaysMap[key] || [];
     const count = gymCountForMonth(dates, year, month);
+    const plannedDates = (gymPlannedMap[key] || []).filter((d) => !dates.includes(d));
+    const plannedCount = gymCountForMonth(plannedDates, year, month);
     const nameColor = userColor(u, 'color') || 'inherit';
     const borderColor = userColor(u, 'border') || 'transparent';
 
@@ -7545,10 +7556,11 @@ function renderGym() {
           <span class="cal-title" style="color:${nameColor}">${escapeHtml(u.name)} — ${MONTH_LABELS_DE[month]} ${year}</span>
           <button class="cal-nav-btn" data-gym-next="${escapeHtml(u.name)}">›</button>
         </div>
-        ${buildGymGridHtml(u.name, year, month, new Set(dates))}
+        ${buildGymGridHtml(u.name, year, month, new Set(dates), new Set(plannedDates))}
         <div class="gym-stats">
           <div>Zieltage: <strong>${target ? target : '–'}</strong></div>
           <div>Trainingstage: <strong>${count}</strong></div>
+          ${plannedCount ? `<div>Geplant: <strong class="gym-planned-num">${plannedCount}</strong></div>` : ''}
           <div>Fehlende Trainingstage: ${missingHtml}</div>
         </div>
       </div>`;
@@ -7579,10 +7591,14 @@ async function toggleGymDay(userName, dateStr) {
   // Normale Nutzer dürfen nur ihren eigenen Kalender ändern, Alex alle sichtbaren.
   if (!isAdmin(currentUser.name) && userName.toLowerCase() !== currentUser.name.toLowerCase()) return;
   const ref = db.collection('gymDays').doc(userName);
-  const current = gymDaysMap[userName.toLowerCase()] || [];
+  const key = userName.toLowerCase();
+  const done = (gymDaysMap[key] || []).includes(dateStr);
+  const planned = (gymPlannedMap[key] || []).includes(dateStr);
   try {
-    if (current.includes(dateStr)) await ref.set({ dates: FieldValue.arrayRemove(dateStr) }, { merge: true });
-    else await ref.set({ dates: FieldValue.arrayUnion(dateStr) }, { merge: true });
+    // Stufen: leer -> geplant (orange) -> erledigt (grün) -> leer
+    if (done) await ref.set({ dates: FieldValue.arrayRemove(dateStr), planned: FieldValue.arrayRemove(dateStr) }, { merge: true });
+    else if (planned) await ref.set({ planned: FieldValue.arrayRemove(dateStr), dates: FieldValue.arrayUnion(dateStr) }, { merge: true });
+    else await ref.set({ planned: FieldValue.arrayUnion(dateStr) }, { merge: true });
   } catch (err) {
     console.error(err);
     toast('Fehler beim Speichern: ' + err.message);

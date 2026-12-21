@@ -389,6 +389,8 @@ a { color: inherit; }
 .cal-cell.today { border-color: var(--accent-gold); font-weight: 700; }
 .cal-cell.sick { background: var(--accent-coral); color: #fff; font-weight: 700; }
 .cal-cell.trained { background: var(--accent-green); color: #fff; font-weight: 700; }
+.cal-cell.planned { background: #E08A3C; color: #fff; font-weight: 700; }
+.gym-planned-num { color: #E08A3C; }
 
 /* ---------- Spiele (Startseiten-Karten, Spiele-Seite) ---------- */
 .games-card { --stripe: var(--accent-green); }
