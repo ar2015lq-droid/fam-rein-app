@@ -8258,7 +8258,9 @@ let abDays = {};
 let abWeeks = {};
 let abSettings = { goal: null, milestones: [], weeklySteps: null, weeklyKm: null, weeklyHm: null };
 let abDaysLoaded = false;
-let abRange = 'all';      // Gewichtsdiagramm: '7' | '30' | '90' | 'all'
+let abRange = 'all';      // Gewichtsdiagramm: '7' | '14' | '30' | '90' | 'all'
+let abScale = 'zoom';     // 'zoom' = Skala nur um die Messwerte, 'goal' = Ziel mit in der Skala
+try { if (localStorage.getItem('familienapp_ab_scale') === 'goal') abScale = 'goal'; } catch (e) {}
 let abMetric = 'steps';   // zweites Diagramm
 let abWeekStart = null;   // Montag der angezeigten Woche
 let abHistN = 20;
@@ -8646,6 +8648,27 @@ function abNiceTicks(min, max, n) {
   const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(Math.round(v * 1000) / 1000);
   return out;
 }
+// Rahmen ums Gewichtsdiagramm: Gold = heute Etappe/Ziel erreicht, Grün = heute weniger als bei der letzten Wägung, Rot = mehr
+function abChartFrame() {
+  const lw = abLastWeight(); const today = todayStr();
+  if (!lw || lw.date !== today) return null;
+  const hit = abTargets().filter((t) => abReachedDate(t.kg) === today);
+  if (hit.length) {
+    const best = hit.some((t) => t.goal) ? null : Math.min(...hit.map((t) => t.kg));
+    return { cls: 'gold', label: best === null ? '🏆 Zielgewicht erreicht!' : `🏆 Etappe ${abF(best)} kg geschafft!` };
+  }
+  const wd = abWeightDates(); const prevDate = wd[wd.length - 2];
+  if (!prevDate) return null;
+  const diff = lw.value - abDays[prevDate].weight;
+  if (diff <= -0.05) return { cls: 'green', label: `${abSigned(diff, 1)} kg ggü. letzter Wägung` };
+  if (diff >= 0.05) return { cls: 'red', label: `${abSigned(diff, 1)} kg ggü. letzter Wägung` };
+  return null;
+}
+function abWeightChartFramed() {
+  const svg = abWeightChart(); const fr = abChartFrame();
+  if (!fr) return svg;
+  return `<div class="ab-frame ab-frame-${fr.cls}">${fr.cls === 'gold' ? '<span class="ab-spark s1">✨</span><span class="ab-spark s2">✨</span><span class="ab-spark s3">✨</span>' : ''}${svg}<div class="ab-frame-cap">${escapeHtml(fr.label)}</div></div>`;
+}
 function abWeightChart() {
   const ds = abWeightDates();
   if (ds.length < 2) return '<div class="section-note">Das Diagramm erscheint ab zwei Gewichtseinträgen.</div>';
@@ -8655,9 +8678,10 @@ function abWeightChart() {
   const pts = ds.filter((d) => d >= from);
   const avgPts = pts.map((d) => ({ d, v: abRolling7(d) }));
   let vals = pts.map((d) => abDays[d].weight).concat(avgPts.map((p) => p.v));
-  if (abSettings.goal) vals.push(abSettings.goal);
+  if (abSettings.goal && abScale === 'goal') vals.push(abSettings.goal);
   let min = Math.min(...vals); let max = Math.max(...vals);
-  const pad = Math.max(0.3, (max - min) * 0.08); min -= pad; max += pad;
+  if (max - min < 1) { const mid = (max + min) / 2; min = mid - 0.5; max = mid + 0.5; } // nie stärker als 1 kg Ausschnitt vergrößern
+  const pad = Math.max(0.2, (max - min) * 0.08); min -= pad; max += pad;
   const W = 340, H = 220, L = 40, R = 10, T = 10, B = 24;
   const spanX = Math.max(1, abDayDiff(from, last));
   const X = (d) => L + (abDayDiff(from, d) / spanX) * (W - L - R);
@@ -8766,6 +8790,20 @@ function abOverviewHtml() {
       bar = `<div class="ab-progress"><div class="ab-progress-fill" style="width:${p.toFixed(1)}%"></div></div><div class="ab-hint">${abF(p, 1)} % des Weges von ${abF(sw)} kg zu ${abF(goal)} kg geschafft</div>`;
     }
   }
+  // Balken bis zur nächsten Etappe (kurzer Weg = sichtbarer Fortschritt)
+  let msBar = '';
+  if (lw && sw !== null) {
+    const ms = (abSettings.milestones || []).slice().sort((a, b) => b - a);
+    const next = ms.find((m) => lw.value > m);
+    if (next !== undefined) {
+      const above = ms.filter((m) => m > next && abReachedDate(m)).sort((a, b) => a - b)[0];
+      const from = above !== undefined ? above : sw;
+      if (from > next) {
+        const p = Math.max(0, Math.min(100, ((from - lw.value) / (from - next)) * 100));
+        msBar = `<div class="ab-sub" style="margin-top:12px;">🎯 Nächste Etappe: ${abF(next)} kg</div><div class="ab-progress"><div class="ab-progress-fill" style="width:${p.toFixed(1)}%"></div></div><div class="ab-hint">${abF(p, 1)} % von ${abF(from)} kg bis ${abF(next)} kg · noch ${abF(lw.value - next)} kg</div>`;
+      }
+    }
+  }
   const fc = abForecast();
   let fcBox = abStat('Prognose', '–', goal ? 'zu wenig Daten' : 'Ziel setzen');
   if (fc) {
@@ -8787,7 +8825,7 @@ function abOverviewHtml() {
       ${goalBox}
       ${fcBox}
       ${abStat('Serie', `${abStreak()} Tage`, `längste: ${abLongestStreak()} · ${ds.length} Einträge`)}
-    </div>${bar}
+    </div>${msBar}${bar}
     <div class="ab-startvals"><b>Startwerte (${abFmtDate(start)}):</b> ${fmtEntry(se)}</div>
     <div class="ab-startvals"><b>Heute:</b> ${te ? fmtEntry(te) : '<i>noch kein Eintrag</i>'}</div>`;
 }
@@ -8882,7 +8920,7 @@ function abRender() {
   if (!abWeekStart) abWeekStart = mondayOfDateStr(todayStr());
   const today = todayStr();
   const missingToday = !abDays[today] && (abDates().length > 0 || today >= AB_PLANNED_START);
-  const rangeChips = [['7', '7 Tage'], ['30', '30 Tage'], ['90', '90 Tage'], ['all', 'Alles']].map(([k, l]) => `<button class="ab-chip ${abRange === k ? 'on' : ''}" data-ab-range="${k}">${l}</button>`).join('');
+  const rangeChips = [['7', '7 Tage'], ['14', '14 Tage'], ['30', '30 Tage'], ['90', '90 Tage'], ['all', 'Alles']].map(([k, l]) => `<button class="ab-chip ${abRange === k ? 'on' : ''}" data-ab-range="${k}">${l}</button>`).join('');
   const metricChips = AB_FIELDS.filter((f) => f.k !== 'weight').map((f) => `<button class="ab-chip ${abMetric === f.k ? 'on' : ''}" data-ab-metric="${f.k}">${f.label.split('/')[0]}</button>`).join('');
   root.innerHTML = `
     ${abBotMsg ? `<div class="ab-bot"><span class="ab-bot-name">🤖 ReinBot</span> ${escapeHtml(abBotMsg)}</div>` : ''}
@@ -8890,7 +8928,7 @@ function abRender() {
     <button class="btn btn-primary" id="ab-add-today">➕ ${abDays[today] ? 'Heute bearbeiten' : 'Heute eintragen'}</button>
     <div class="ab-btnrow"><button class="btn btn-secondary" id="ab-open-settings">🎯 Ziel & Etappen</button><button class="btn btn-secondary" id="ab-open-date">📅 Anderer Tag</button></div>
     ${abSection('overview', '📊 Überblick', abOverviewHtml())}
-    ${abSection('chart', '📈 Verläufe', `<div class="ab-chips">${rangeChips}</div>${abWeightChart()}<div class="ab-hint">● Tageswerte · Linie = 7-Tage-Durchschnitt${abSettings.goal ? ' · gestrichelt = Ziel/Etappen' : ''}</div><div class="ab-sub">Weitere Werte</div><div class="ab-chips">${metricChips}</div>${abMetricChart()}`)}
+    ${abSection('chart', '📈 Verläufe', `<div class="ab-chips">${rangeChips}</div><div class="ab-chips"><button class="ab-chip ${abScale === 'zoom' ? 'on' : ''}" data-ab-scale="zoom">🔍 Zoom auf Verlauf</button><button class="ab-chip ${abScale === 'goal' ? 'on' : ''}" data-ab-scale="goal">🎯 Mit Ziel</button></div>${abWeightChartFramed()}<div class="ab-hint">● Tageswerte · Linie = 7-Tage-Durchschnitt${abSettings.goal ? ' · gestrichelt = Ziel/Etappen (nur sichtbar, wenn im Ausschnitt)' : ''}${abScale === 'zoom' ? ' · Skala passt sich den Messwerten an' : ''} · Rahmen (am Tag des Eintrags): grün = leichter, rot = schwerer als bei der letzten Wägung, gold = Etappe geschafft</div><div class="ab-sub">Weitere Werte</div><div class="ab-chips">${metricChips}</div>${abMetricChart()}`)}
     ${abSection('mile', '🎯 Etappen & Ziel', abMilestonesHtml())}
     ${abSection('keep', '🔥 Dranbleiben', abKeepHtml())}
     ${abSection('week', '🗓️ Wochenrückblick', abWeekHtml())}
@@ -8901,6 +8939,7 @@ function abRender() {
   $('#ab-open-settings').addEventListener('click', openAbSettingsModal);
   $('#ab-open-date').addEventListener('click', () => openAbEntryModal(today));
   root.querySelectorAll('details[data-ab-sec]').forEach((d) => d.addEventListener('toggle', () => { abOpen[d.dataset.abSec] = d.open; }));
+  root.querySelectorAll('[data-ab-scale]').forEach((b) => b.addEventListener('click', () => { abScale = b.dataset.abScale; try { localStorage.setItem('familienapp_ab_scale', abScale); } catch (e) {} abRender(); }));
   root.querySelectorAll('[data-ab-range]').forEach((b) => b.addEventListener('click', () => { abRange = b.dataset.abRange; abRender(); }));
   root.querySelectorAll('[data-ab-metric]').forEach((b) => b.addEventListener('click', () => { abMetric = b.dataset.abMetric; abRender(); }));
   root.querySelectorAll('[data-ab-edit]').forEach((li) => li.addEventListener('click', () => openAbEntryModal(li.dataset.abEdit)));

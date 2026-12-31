@@ -1195,3 +1195,21 @@ textarea.important-input {
 .ab-ampel { display: flex; gap: 6px; }
 .ab-ampel button { flex: 1; padding: 8px 2px; }
 .ab-link { background: none; border: none; color: var(--accent-gold); text-decoration: underline; cursor: pointer; font-size: inherit; font-family: inherit; }
+
+/* ---------- Diagramm-Rahmen (Abnehmen) ---------- */
+.ab-frame { position: relative; border-radius: 14px; padding: 8px 6px 4px; margin: 4px 0; border: 3px solid transparent; }
+.ab-frame-green { border-color: #4CAF50; box-shadow: 0 0 10px rgba(76,175,80,0.45); }
+.ab-frame-red { border-color: #E5534B; box-shadow: 0 0 10px rgba(229,83,75,0.45); }
+.ab-frame-cap { text-align: center; font-size: 0.8rem; font-weight: 700; padding: 2px 0 4px; }
+.ab-frame-green .ab-frame-cap { color: #4CAF50; }
+.ab-frame-red .ab-frame-cap { color: #E5534B; }
+.ab-frame-gold { border: 5px solid transparent; padding: 10px 6px 4px;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(135deg, #fff6b8, #ffd700, #b8860b, #ffec8b, #ffd700, #8a6508, #fff6b8) border-box;
+  background-size: 100% 100%, 300% 300%; animation: ab-gold-shimmer 3.5s linear infinite;
+  box-shadow: 0 0 22px rgba(255,215,0,0.75), 0 0 6px rgba(255,236,139,0.9), inset 0 0 18px rgba(255,215,0,0.22); }
+.ab-frame-gold .ab-frame-cap { color: #ffd700; font-size: 0.95rem; text-shadow: 0 0 8px rgba(255,215,0,0.7); letter-spacing: 0.3px; }
+.ab-spark { position: absolute; font-size: 1.1rem; animation: ab-twinkle 1.8s ease-in-out infinite; pointer-events: none; }
+.ab-spark.s1 { top: -12px; left: 6px; } .ab-spark.s2 { top: -12px; right: 10px; animation-delay: 0.6s; } .ab-spark.s3 { bottom: -10px; right: 40%; animation-delay: 1.2s; }
+@keyframes ab-gold-shimmer { 0% { background-position: 0 0, 0% 50%; } 100% { background-position: 0 0, 300% 50%; } }
+@keyframes ab-twinkle { 0%, 100% { opacity: 0.25; transform: scale(0.7); } 50% { opacity: 1; transform: scale(1.2); } }
+@media (prefers-reduced-motion: reduce) { .ab-frame-gold, .ab-spark { animation: none; } }
