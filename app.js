@@ -2057,7 +2057,7 @@ async function postSystemMessage(text, ideaSnapshot) {
 // ==========================================================
 // CHANGELOG (Aktuell -> ChangeLog) — Einträge von "ReinBot" + Nachrichten von Alex
 // ==========================================================
-const APP_VERSION = 'v51';
+const APP_VERSION = 'v52';
 const BOT_NAME = 'ReinBot';
 const BOT_COLOR = '#D98BB0';
 // ReinBot-Einträge stehen hier im Code (erscheinen mit jedem Update bei allen). Neue Einträge unten anhängen.
@@ -8178,7 +8178,7 @@ async function exportBackup() {
   try {
     const data = { exportedAt: new Date().toISOString(), exportedBy: currentUser.name };
 
-    const simpleCollections = ['shopping', 'tasks', 'chat', 'ideas', 'dailyActivity', 'meals', 'sickDays', 'users', 'settings', 'dishes', 'appointments', 'nerdEntries', 'birthdays', 'dayColors', 'changelog', 'gymDays', 'games', 'gameStats', 'tournaments', 'groupGames', 'sudokuProgress', 'sudokuStats'];
+    const simpleCollections = ['shopping', 'tasks', 'chat', 'ideas', 'dailyActivity', 'meals', 'sickDays', 'users', 'settings', 'dishes', 'appointments', 'nerdEntries', 'birthdays', 'dayColors', 'changelog', 'gymDays', 'abnehmenDays', 'abnehmenWeeks', 'games', 'gameStats', 'tournaments', 'groupGames', 'sudokuProgress', 'sudokuStats'];
     for (const col of simpleCollections) {
       const snap = await db.collection(col).get();
       data[col] = snap.docs.map((d) => ({ id: d.id, ...sanitizeForExport(d.data()) }));
@@ -8197,7 +8197,7 @@ async function exportBackup() {
     }
 
     data.config = {};
-    for (const docId of ['important', 'homeOrder', 'sickSettings', 'sickCalendarOrder', 'gymSettings', 'settingsOrder']) {
+    for (const docId of ['important', 'homeOrder', 'sickSettings', 'sickCalendarOrder', 'gymSettings', 'settingsOrder', 'abnehmenSettings']) {
       const docSnap = await db.collection('config').doc(docId).get();
       data.config[docId] = docSnap.exists ? sanitizeForExport(docSnap.data()) : null;
     }
@@ -8235,6 +8235,685 @@ async function exportBackup() {
   }
 }
 
+// ==========================================================
+// ABNEHMEN (Admin → Abnehmen) — nur für Alex
+// Tageswerte: abnehmenDays/{YYYY-MM-DD}, Wochenwerte: abnehmenWeeks/{Montag}, Einstellungen: config/abnehmenSettings
+// ==========================================================
+const AB_FIELDS = [
+  { k: 'weight', label: 'Gewicht', unit: 'kg', dec: 1 },
+  { k: 'steps', label: 'Schritte', unit: '', dec: 0 },
+  { k: 'km', label: 'Gelaufene km', unit: 'km', dec: 2 },
+  { k: 'hm', label: 'Höhenmeter', unit: 'hm', dec: 0 },
+  { k: 'sleep', label: 'Schlaf', unit: 'h', dec: 1 },
+  { k: 'meals', label: 'Mahlzeiten', unit: '', dec: 0 },
+  { k: 'satiety', label: 'Sättigung/Wohlgefühl', unit: '/10', dec: 0, rating: true },
+  { k: 'hunger', label: 'Hunger', unit: '/10', dec: 0, rating: true },
+  { k: 'energy', label: 'Energie', unit: '/10', dec: 0, rating: true }
+];
+const AB_LIMITS = { weight: [20, 400], steps: [0, 200000], km: [0, 500], hm: [0, 10000], sleep: [0, 24], meals: [0, 20] };
+const AB_UMFANG = [['hals', 'Hals'], ['brust', 'Brust'], ['taille', 'Taille'], ['bauch', 'Bauch (Nabel)'], ['hueften', 'Hüfte'], ['oberarm', 'Oberarm'], ['oberschenkel', 'Oberschenkel']];
+const AB_PLANNED_START = '2027-01-11';
+
+let abDays = {};
+let abWeeks = {};
+let abSettings = { goal: null, milestones: [], weeklySteps: null, weeklyKm: null, weeklyHm: null };
+let abDaysLoaded = false;
+let abRange = 'all';      // Gewichtsdiagramm: '7' | '30' | '90' | 'all'
+let abMetric = 'steps';   // zweites Diagramm
+let abWeekStart = null;   // Montag der angezeigten Woche
+let abHistN = 20;
+let abBotMsg = '';
+let abReminded = false;
+const abOpen = { overview: true, chart: true, mile: true, keep: false, week: false, eval: false, hist: false };
+
+// ----- kleine Helfer -----
+function abNum(v) { return (typeof v === 'number' && Number.isFinite(v)) ? v : null; }
+function abParse(v) {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim().replace(',', '.');
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+function abF(n, dec) {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '–';
+  return n.toFixed(dec === undefined ? 1 : dec).replace('.', ',');
+}
+function abFV(v, dec) { return dec === 0 ? abFmtInt(v) : abF(v, dec); }
+function abFmtInt(n) { return Number.isFinite(n) ? Math.round(n).toLocaleString('de-DE') : '–'; }
+function abSigned(n, dec) { if (!Number.isFinite(n)) return '–'; return (n > 0 ? '+' : n < 0 ? '−' : '±') + abF(Math.abs(n), dec); }
+function abDayDiff(a, b) { return Math.round((parseDateStr(b) - parseDateStr(a)) / 86400000); }
+function abFmtDate(d) { const [y, m, dd] = d.split('-'); return `${dd}.${m}.${y}`; }
+function abFmtShort(d) { const [, m, dd] = d.split('-'); return `${dd}.${m}.`; }
+function abWeekdayShort(d) { return WEEKDAY_LABELS_DE[(parseDateStr(d).getDay() + 6) % 7]; }
+function abDates() { return Object.keys(abDays).sort(); }
+function abAvg(arr) { return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null; }
+function abVals(dates, k) { return dates.map((d) => abNum((abDays[d] || {})[k])).filter((v) => v !== null); }
+function abStartDate() { const d = abDates(); return d.length ? d[0] : null; }
+function abWeightDates() { return abDates().filter((d) => abNum(abDays[d].weight) !== null); }
+function abStartWeight() { const w = abWeightDates(); return w.length ? abDays[w[0]].weight : null; }
+function abLastWeight() { const w = abWeightDates(); return w.length ? { date: w[w.length - 1], value: abDays[w[w.length - 1]].weight } : null; }
+
+// 7-Tage-Gewichtsdurchschnitt zum Stichtag (Tag + die 6 Tage davor)
+function abRolling7(dateStr) {
+  const vals = [];
+  for (let i = 0; i < 7; i++) { const w = abNum((abDays[addDaysToDateStr(dateStr, -i)] || {}).weight); if (w !== null) vals.push(w); }
+  return abAvg(vals);
+}
+function abStreak() {
+  let d = todayStr();
+  if (!abDays[d]) d = addDaysToDateStr(d, -1);
+  let n = 0;
+  while (abDays[d]) { n++; d = addDaysToDateStr(d, -1); }
+  return n;
+}
+function abLongestStreak() {
+  const ds = abDates(); let best = 0, cur = 0, prev = null;
+  ds.forEach((d) => { cur = (prev && abDayDiff(prev, d) === 1) ? cur + 1 : 1; if (cur > best) best = cur; prev = d; });
+  return best;
+}
+// Etappen: Datum, an dem das Gewicht zum ersten Mal <= Zielwert war
+function abReachedDate(kg, days) {
+  const src = days || abDays;
+  const ds = Object.keys(src).sort();
+  for (const d of ds) { const w = abNum(src[d].weight); if (w !== null && w <= kg) return d; }
+  return null;
+}
+function abTargets() {
+  const list = (abSettings.milestones || []).map((m) => ({ kg: m, goal: false }));
+  if (abSettings.goal) list.push({ kg: abSettings.goal, goal: true });
+  return list.sort((a, b) => b.kg - a.kg || (a.goal ? 1 : -1));
+}
+function abReachedSet(days) {
+  const s = new Set();
+  abTargets().forEach((t) => { if (abReachedDate(t.kg, days)) s.add((t.goal ? 'g' : 'm') + t.kg); });
+  return s;
+}
+// Lineare Regression der letzten 28 Tage -> Prognose, wann das Ziel erreicht wird
+function abForecast() {
+  const goal = abSettings.goal; const lw = abLastWeight();
+  if (!goal || !lw) return null;
+  const from = addDaysToDateStr(lw.date, -27);
+  const pts = abWeightDates().filter((d) => d >= from).map((d) => ({ x: abDayDiff(from, d), y: abDays[d].weight }));
+  if (pts.length < 5 || pts[pts.length - 1].x - pts[0].x < 7) return { state: 'few' };
+  const n = pts.length; const sx = pts.reduce((a, p) => a + p.x, 0); const sy = pts.reduce((a, p) => a + p.y, 0);
+  const sxx = pts.reduce((a, p) => a + p.x * p.x, 0); const sxy = pts.reduce((a, p) => a + p.x * p.y, 0);
+  const den = n * sxx - sx * sx; if (den === 0) return { state: 'few' };
+  const slope = (n * sxy - sx * sy) / den; const icpt = (sy - slope * sx) / n;
+  const fitLast = icpt + slope * pts[pts.length - 1].x;
+  if (lw.value <= goal) return { state: 'reached' };
+  if (slope > -0.005) return { state: 'flat', perWeek: slope * 7 };
+  const days = (fitLast - goal) / -slope;
+  if (days > 1095) return { state: 'far', perWeek: slope * 7 };
+  return { state: 'ok', date: addDaysToDateStr(lw.date, Math.max(1, Math.ceil(days))), perWeek: slope * 7 };
+}
+function abWeekDates(mon) { return [0, 1, 2, 3, 4, 5, 6].map((i) => addDaysToDateStr(mon, i)); }
+function abWeekStats(mon) {
+  const ds = abWeekDates(mon).filter((d) => abDays[d]);
+  const sum = (k) => abVals(ds, k).reduce((a, b) => a + b, 0);
+  return {
+    n: ds.length,
+    weightAvg: abAvg(abVals(ds, 'weight')), weightN: abVals(ds, 'weight').length,
+    steps: abVals(ds, 'steps').length ? sum('steps') : null, stepsAvg: abAvg(abVals(ds, 'steps')),
+    km: abVals(ds, 'km').length ? sum('km') : null, hm: abVals(ds, 'hm').length ? sum('hm') : null,
+    sleepAvg: abAvg(abVals(ds, 'sleep')), mealsAvg: abAvg(abVals(ds, 'meals')),
+    satietyAvg: abAvg(abVals(ds, 'satiety')), hungerAvg: abAvg(abVals(ds, 'hunger')), energyAvg: abAvg(abVals(ds, 'energy'))
+  };
+}
+// Ampel-Vorschlag aus dem Gewichtsschnitt gegenüber der Vorwoche
+function abAmpelSuggestion(mon) {
+  const cur = abWeekStats(mon).weightAvg; const prev = abWeekStats(addDaysToDateStr(mon, -7)).weightAvg;
+  if (cur === null || prev === null) return null;
+  const diff = cur - prev;
+  return diff <= -0.2 ? 'gruen' : diff >= 0.2 ? 'rot' : 'gelb';
+}
+const AB_AMPEL = { gruen: ['🟢', 'Grün'], gelb: ['🟡', 'Gelb'], rot: ['🔴', 'Rot'] };
+
+function abBotMessage(date, entry, beforeDays, afterDays) {
+  const reachedBefore = abReachedSet(beforeDays); const reachedAfter = abReachedSet(afterDays);
+  const fresh = [...reachedAfter].filter((x) => !reachedBefore.has(x));
+  const goalHit = fresh.find((x) => x[0] === 'g');
+  if (goalHit) return { text: `🏆 Zielgewicht ${abF(Number(goalHit.slice(1)))} kg erreicht! Das hast du dir hart erarbeitet.`, confetti: true };
+  if (fresh.length) {
+    const kg = Math.min(...fresh.map((x) => Number(x.slice(1))));
+    return { text: `🎯 Etappe geschafft: ${abF(kg)} kg! Stark!`, confetti: true };
+  }
+  const keys = Object.keys(afterDays).sort();
+  if (keys.length === 1) return { text: '🚀 Startschuss! Das ist dein Starttag – ab hier zählt jeder Eintrag.' };
+  // Serie bis zu diesem Datum
+  let n = 0; let d = date; while (afterDays[d]) { n++; d = addDaysToDateStr(d, -1); }
+  if ([7, 14, 21, 30, 50, 75, 100, 150, 200, 365].includes(n) && !beforeDays[date]) return { text: `🔥 ${n} Tage in Folge eingetragen – so werden Gewohnheiten.`, confetti: n >= 30 };
+  const w = abNum(entry.weight);
+  if (w !== null) {
+    const prevDates = keys.filter((k) => k < date && abNum(afterDays[k].weight) !== null);
+    if (prevDates.length) {
+      const prev = afterDays[prevDates[prevDates.length - 1]].weight; const diff = w - prev;
+      if (diff <= -0.05) return { text: `📉 ${abF(Math.abs(diff))} kg weniger als beim letzten Eintrag. Weiter so!` };
+      if (diff >= 0.05) return { text: `📊 Ein Tag ist kein Trend – der Blick auf den 7-Tage-Schnitt zählt (${abF(abRollingFrom(afterDays, date))} kg).` };
+      return { text: '⚖️ Gewicht stabil. Konstanz ist auch ein Ergebnis.' };
+    }
+  }
+  return { text: '✅ Eintrag gespeichert. Danke fürs Dranbleiben!' };
+}
+function abRollingFrom(days, dateStr) {
+  const vals = [];
+  for (let i = 0; i < 7; i++) { const w = abNum((days[addDaysToDateStr(dateStr, -i)] || {}).weight); if (w !== null) vals.push(w); }
+  return abAvg(vals);
+}
+
+// ----- Firestore -----
+function subscribeAbnehmen() {
+  const u1 = db.collection('abnehmenDays').onSnapshot((snap) => {
+    const m = {};
+    snap.forEach((doc) => { m[doc.id] = doc.data(); });
+    abDays = m; abDaysLoaded = true;
+    abMaybeRemind();
+    abRender();
+  });
+  const u2 = db.collection('abnehmenWeeks').onSnapshot((snap) => {
+    const m = {};
+    snap.forEach((doc) => { m[doc.id] = doc.data(); });
+    abWeeks = m; abRender();
+  });
+  const u3 = db.collection('config').doc('abnehmenSettings').onSnapshot((doc) => {
+    const d = doc.exists ? doc.data() : {};
+    abSettings = {
+      goal: abNum(d.goal),
+      milestones: Array.isArray(d.milestones) ? d.milestones.filter((x) => abNum(x) !== null).sort((a, b) => b - a) : [],
+      weeklySteps: abNum(d.weeklySteps), weeklyKm: abNum(d.weeklyKm), weeklyHm: abNum(d.weeklyHm)
+    };
+    abRender();
+  });
+  return () => { u1(); u2(); u3(); };
+}
+function abMaybeRemind() {
+  if (abReminded || !abDaysLoaded) return;
+  abReminded = true;
+  const t = todayStr();
+  const started = abDates().length > 0 || t >= AB_PLANNED_START;
+  if (started && !abDays[t]) setTimeout(() => toast('🤖 ReinBot: Für heute fehlt noch dein Abnehmen-Eintrag.'), 1200);
+}
+
+// ----- Eintrags-Dialog -----
+function abEntryFormValues(dateStr) {
+  const e = abDays[dateStr] || {};
+  const v = {};
+  AB_FIELDS.forEach((f) => { v[f.k] = abNum(e[f.k]) !== null ? String(e[f.k]).replace('.', ',') : ''; });
+  v.note = e.note || '';
+  return v;
+}
+function openAbEntryModal(dateStr) {
+  const root = document.getElementById('modal-root');
+  const today = todayStr();
+  dateStr = dateStr || today;
+  const ratingRow = (k, hint) => `
+    <div class="ab-rate" data-ab-rate="${k}">
+      ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<button type="button" data-v="${n}">${n}</button>`).join('')}
+    </div><div class="ab-hint">${hint}</div>`;
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box ab-modal">
+        <h3>⚖️ Tageseintrag</h3>
+        <label class="ab-lbl">Datum</label>
+        <input type="date" id="ab-date" max="${today}" value="${dateStr}">
+        <div class="ab-form-grid">
+          <div><label class="ab-lbl">Gewicht (kg)</label><input type="text" inputmode="decimal" id="ab-f-weight" placeholder="z. B. 94,3"></div>
+          <div><label class="ab-lbl">Schritte</label><input type="text" inputmode="numeric" id="ab-f-steps" placeholder="Anzahl"></div>
+          <div><label class="ab-lbl">Gelaufene km</label><input type="text" inputmode="decimal" id="ab-f-km" placeholder="z. B. 5,25"></div>
+          <div><label class="ab-lbl">Höhenmeter (hm)</label><input type="text" inputmode="numeric" id="ab-f-hm" placeholder="hm"></div>
+          <div><label class="ab-lbl">Schlaf (Std.)</label><input type="text" inputmode="decimal" id="ab-f-sleep" placeholder="z. B. 7,5"></div>
+          <div><label class="ab-lbl">Mahlzeiten (Anzahl)</label><input type="text" inputmode="numeric" id="ab-f-meals" placeholder="Anzahl"></div>
+        </div>
+        <label class="ab-lbl">Sättigung / Wohlgefühl nach den Mahlzeiten</label>
+        ${ratingRow('satiety', '1 = schlecht, 10 = sehr gut gefühlt')}
+        <input type="text" id="ab-f-note" maxlength="120" placeholder="Kurze Notiz zu den Mahlzeiten (optional)">
+        <label class="ab-lbl">Hunger</label>
+        ${ratingRow('hunger', '1 = kein Hunger, 10 = extrem hungrig')}
+        <label class="ab-lbl">Energie</label>
+        ${ratingRow('energy', '1 = leer, 10 = voller Energie')}
+        <div class="modal-actions" style="flex-direction:column;gap:8px;margin-top:14px;">
+          <button class="btn btn-primary" id="ab-save-btn">Speichern</button>
+          <button class="btn btn-secondary" id="ab-delete-btn" style="display:none;">Eintrag löschen</button>
+          <button class="btn btn-secondary" id="ab-cancel-btn">Abbrechen</button>
+        </div>
+      </div>
+    </div>`;
+  const ratings = { satiety: null, hunger: null, energy: null };
+  const paintRatings = () => root.querySelectorAll('[data-ab-rate]').forEach((el) => {
+    el.querySelectorAll('button').forEach((b) => b.classList.toggle('sel', ratings[el.dataset.abRate] === Number(b.dataset.v)));
+  });
+  const load = (d) => {
+    const v = abEntryFormValues(d);
+    ['weight', 'steps', 'km', 'hm', 'sleep', 'meals'].forEach((k) => { document.getElementById('ab-f-' + k).value = v[k]; });
+    document.getElementById('ab-f-note').value = v.note;
+    ['satiety', 'hunger', 'energy'].forEach((k) => { ratings[k] = abNum((abDays[d] || {})[k]); });
+    paintRatings();
+    document.getElementById('ab-delete-btn').style.display = abDays[d] ? '' : 'none';
+  };
+  load(dateStr);
+  document.getElementById('ab-date').addEventListener('change', (e) => { if (e.target.value && e.target.value <= today) load(e.target.value); });
+  root.querySelectorAll('[data-ab-rate]').forEach((el) => {
+    el.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      const k = el.dataset.abRate; const n = Number(b.dataset.v);
+      ratings[k] = ratings[k] === n ? null : n; paintRatings();
+    }));
+  });
+  document.getElementById('ab-cancel-btn').addEventListener('click', () => { root.innerHTML = ''; });
+  document.getElementById('ab-delete-btn').addEventListener('click', async () => {
+    const d = document.getElementById('ab-date').value;
+    root.innerHTML = '';
+    try { await db.collection('abnehmenDays').doc(d).delete(); toast('Eintrag gelöscht.'); }
+    catch (err) { console.error(err); toast('Fehler: ' + err.message); }
+  });
+  document.getElementById('ab-save-btn').addEventListener('click', () => abSaveEntry(document.getElementById('ab-date').value, ratings));
+}
+
+async function abSaveEntry(date, ratings) {
+  if (!currentUser || !isAdmin(currentUser.name)) return;
+  if (!date || date > todayStr()) { toast('Bitte ein gültiges Datum (nicht in der Zukunft) wählen.'); return; }
+  const entry = {};
+  for (const f of AB_FIELDS) {
+    if (f.rating) { if (ratings[f.k] !== null && ratings[f.k] !== undefined) entry[f.k] = ratings[f.k]; continue; }
+    const raw = document.getElementById('ab-f-' + f.k).value;
+    const n = abParse(raw);
+    if (raw.trim() !== '' && n === null) { toast(`${f.label}: bitte eine Zahl eingeben.`); return; }
+    if (n === null) continue;
+    const [lo, hi] = AB_LIMITS[f.k];
+    if (n < lo || n > hi) { toast(`${f.label}: Wert muss zwischen ${lo} und ${hi} liegen.`); return; }
+    entry[f.k] = (f.dec === 0) ? Math.round(n) : Math.round(n * Math.pow(10, f.dec)) / Math.pow(10, f.dec);
+  }
+  const note = document.getElementById('ab-f-note').value.trim().slice(0, 120);
+  if (note) entry.note = note;
+  if (!Object.keys(entry).length) { toast('Bitte mindestens einen Wert eintragen.'); return; }
+  const before = abDays;
+  const after = { ...abDays, [date]: entry };
+  const msg = abBotMessage(date, entry, before, after);
+  document.getElementById('modal-root').innerHTML = '';
+  abBotMsg = msg.text;
+  toast('🤖 ReinBot: ' + msg.text.replace(/^\S+\s/, ''));
+  if (msg.confetti) launchEmojiConfetti('🎉', 40);
+  try {
+    await db.collection('abnehmenDays').doc(date).set({ ...entry, updatedAt: FieldValue.serverTimestamp() });
+  } catch (err) { console.error(err); toast('Speichern fehlgeschlagen: ' + err.message); }
+}
+
+// ----- Ziel- und Etappen-Dialog -----
+function openAbSettingsModal() {
+  const root = document.getElementById('modal-root');
+  const ms = (abSettings.milestones || []).slice();
+  const rows = Array.from({ length: 10 }, (_, i) => `<input type="text" inputmode="decimal" class="ab-ms-input" data-ab-ms="${i}" placeholder="Etappe ${i + 1} (kg)" value="${ms[i] !== undefined ? String(ms[i]).replace('.', ',') : ''}">`).join('');
+  const fv = (v) => (v === null || v === undefined ? '' : String(v).replace('.', ','));
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box ab-modal">
+        <h3>🎯 Ziel & Etappen</h3>
+        <label class="ab-lbl">Zielgewicht (kg)</label>
+        <input type="text" inputmode="decimal" id="ab-set-goal" placeholder="z. B. 80" value="${fv(abSettings.goal)}">
+        <label class="ab-lbl">Etappen (bis zu 10, feste kg-Zahlen)</label>
+        <div class="ab-ms-grid">${rows}</div>
+        <label class="ab-lbl">Wochenziele Bewegung (optional)</label>
+        <div class="ab-form-grid">
+          <input type="text" inputmode="numeric" id="ab-set-steps" placeholder="Schritte/Woche" value="${fv(abSettings.weeklySteps)}">
+          <input type="text" inputmode="decimal" id="ab-set-km" placeholder="km/Woche" value="${fv(abSettings.weeklyKm)}">
+          <input type="text" inputmode="numeric" id="ab-set-hm" placeholder="hm/Woche" value="${fv(abSettings.weeklyHm)}">
+        </div>
+        <div class="modal-actions" style="flex-direction:column;gap:8px;margin-top:14px;">
+          <button class="btn btn-primary" id="ab-set-save">Speichern</button>
+          <button class="btn btn-secondary" id="ab-set-cancel">Abbrechen</button>
+        </div>
+      </div>
+    </div>`;
+  document.getElementById('ab-set-cancel').addEventListener('click', () => { root.innerHTML = ''; });
+  document.getElementById('ab-set-save').addEventListener('click', async () => {
+    const goalRaw = document.getElementById('ab-set-goal').value;
+    const goal = abParse(goalRaw);
+    if (goalRaw.trim() !== '' && (goal === null || goal < 20 || goal > 400)) { toast('Zielgewicht: bitte eine Zahl zwischen 20 und 400 eingeben.'); return; }
+    const milestones = [];
+    for (const inp of root.querySelectorAll('.ab-ms-input')) {
+      if (inp.value.trim() === '') continue;
+      const n = abParse(inp.value);
+      if (n === null || n < 20 || n > 400) { toast('Etappen: bitte nur Zahlen zwischen 20 und 400 eingeben.'); return; }
+      if (!milestones.includes(n)) milestones.push(n);
+    }
+    milestones.sort((a, b) => b - a);
+    const wk = (id, max) => { const raw = document.getElementById(id).value; if (raw.trim() === '') return { ok: true, v: null }; const n = abParse(raw); return (n === null || n < 0 || n > max) ? { ok: false } : { ok: true, v: n }; };
+    const s = wk('ab-set-steps', 1000000); const k = wk('ab-set-km', 5000); const h = wk('ab-set-hm', 100000);
+    if (!s.ok || !k.ok || !h.ok) { toast('Wochenziele: bitte gültige Zahlen eingeben.'); return; }
+    root.innerHTML = '';
+    try {
+      await db.collection('config').doc('abnehmenSettings').set({ goal: goal === null ? null : goal, milestones, weeklySteps: s.v, weeklyKm: k.v, weeklyHm: h.v });
+      toast('Ziel & Etappen gespeichert.');
+    } catch (err) { console.error(err); toast('Fehler beim Speichern: ' + err.message); }
+  });
+}
+
+// ----- Wochenwerte-Dialog (Körperumfänge + Wochennote) -----
+function openAbWeekModal(mon) {
+  const root = document.getElementById('modal-root');
+  const w = abWeeks[mon] || {};
+  const um = w.umfang || {};
+  const sug = abAmpelSuggestion(mon);
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-box ab-modal">
+        <h3>📏 Wochenwerte</h3>
+        <p>Woche ab ${abFmtDate(mon)} (KW ${isoWeekInfo(mon).week})</p>
+        <label class="ab-lbl">Körperumfänge (cm)</label>
+        <div class="ab-form-grid">
+          ${AB_UMFANG.map(([k, l]) => `<div><label class="ab-lbl">${l}</label><input type="text" inputmode="decimal" data-ab-um="${k}" value="${abNum(um[k]) !== null ? String(um[k]).replace('.', ',') : ''}" placeholder="cm"></div>`).join('')}
+        </div>
+        <label class="ab-lbl">Wochennote (Ampel)</label>
+        <div class="ab-ampel" id="ab-ampel">
+          ${Object.entries(AB_AMPEL).map(([k, [ic, l]]) => `<button type="button" data-ampel="${k}">${ic} ${l}</button>`).join('')}
+        </div>
+        ${sug ? `<div class="ab-hint">Vorschlag aus dem Gewichtsschnitt: ${AB_AMPEL[sug][0]} ${AB_AMPEL[sug][1]} <button type="button" class="ab-link" id="ab-ampel-sug">übernehmen</button></div>` : ''}
+        <textarea id="ab-week-note" maxlength="200" rows="3" placeholder="Kurzes Fazit der Woche (optional)">${escapeHtml(w.note || '')}</textarea>
+        <div class="modal-actions" style="flex-direction:column;gap:8px;margin-top:14px;">
+          <button class="btn btn-primary" id="ab-week-save">Speichern</button>
+          <button class="btn btn-secondary" id="ab-week-cancel">Abbrechen</button>
+        </div>
+      </div>
+    </div>`;
+  let ampel = w.ampel || '';
+  const paint = () => root.querySelectorAll('[data-ampel]').forEach((b) => b.classList.toggle('sel', b.dataset.ampel === ampel));
+  paint();
+  root.querySelectorAll('[data-ampel]').forEach((b) => b.addEventListener('click', () => { ampel = ampel === b.dataset.ampel ? '' : b.dataset.ampel; paint(); }));
+  const sb = document.getElementById('ab-ampel-sug'); if (sb) sb.addEventListener('click', () => { ampel = sug; paint(); });
+  document.getElementById('ab-week-cancel').addEventListener('click', () => { root.innerHTML = ''; });
+  document.getElementById('ab-week-save').addEventListener('click', async () => {
+    const umfang = {};
+    for (const inp of root.querySelectorAll('[data-ab-um]')) {
+      if (inp.value.trim() === '') continue;
+      const n = abParse(inp.value);
+      if (n === null || n < 5 || n > 300) { toast('Körperumfänge: bitte Zahlen zwischen 5 und 300 (cm) eingeben.'); return; }
+      umfang[inp.dataset.abUm] = Math.round(n * 10) / 10;
+    }
+    const note = document.getElementById('ab-week-note').value.trim().slice(0, 200);
+    root.innerHTML = '';
+    try {
+      if (!Object.keys(umfang).length && !ampel && !note) await db.collection('abnehmenWeeks').doc(mon).delete();
+      else await db.collection('abnehmenWeeks').doc(mon).set({ umfang, ampel, note, updatedAt: FieldValue.serverTimestamp() });
+      toast('Wochenwerte gespeichert.');
+    } catch (err) { console.error(err); toast('Fehler beim Speichern: ' + err.message); }
+  });
+}
+
+// ----- Diagramme (SVG) -----
+function abNiceTicks(min, max, n) {
+  const span = max - min || 1; const raw = span / n;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw))); const f = raw / pow;
+  const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow;
+  const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(Math.round(v * 1000) / 1000);
+  return out;
+}
+function abWeightChart() {
+  const ds = abWeightDates();
+  if (ds.length < 2) return '<div class="section-note">Das Diagramm erscheint ab zwei Gewichtseinträgen.</div>';
+  const last = ds[ds.length - 1];
+  let from = ds[0];
+  if (abRange !== 'all') { const f = addDaysToDateStr(last, -Number(abRange) + 1); if (f > from) from = f; }
+  const pts = ds.filter((d) => d >= from);
+  const avgPts = pts.map((d) => ({ d, v: abRolling7(d) }));
+  let vals = pts.map((d) => abDays[d].weight).concat(avgPts.map((p) => p.v));
+  if (abSettings.goal) vals.push(abSettings.goal);
+  let min = Math.min(...vals); let max = Math.max(...vals);
+  const pad = Math.max(0.3, (max - min) * 0.08); min -= pad; max += pad;
+  const W = 340, H = 220, L = 40, R = 10, T = 10, B = 24;
+  const spanX = Math.max(1, abDayDiff(from, last));
+  const X = (d) => L + (abDayDiff(from, d) / spanX) * (W - L - R);
+  const Y = (v) => T + ((max - v) / (max - min)) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="ab-svg" role="img" aria-label="Gewichtsverlauf">`;
+  abNiceTicks(min, max, 4).forEach((t) => { s += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" class="ab-grid"/><text x="${L - 4}" y="${Y(t) + 3}" text-anchor="end" class="ab-axis">${abF(t, t % 1 ? 1 : 0)}</text>`; });
+  (abSettings.milestones || []).forEach((m) => { if (m > min && m < max) s += `<line x1="${L}" x2="${W - R}" y1="${Y(m)}" y2="${Y(m)}" class="ab-ms"/><text x="${W - R - 2}" y="${Y(m) - 2}" text-anchor="end" class="ab-axis ab-ms-t">Etappe ${abF(m)}</text>`; });
+  if (abSettings.goal && abSettings.goal > min && abSettings.goal < max) s += `<line x1="${L}" x2="${W - R}" y1="${Y(abSettings.goal)}" y2="${Y(abSettings.goal)}" class="ab-goal"/><text x="${W - R - 2}" y="${Y(abSettings.goal) - 2}" text-anchor="end" class="ab-axis ab-goal-t">Ziel ${abF(abSettings.goal)}</text>`;
+  s += `<polyline class="ab-line-avg" fill="none" points="${avgPts.map((p) => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}"/>`;
+  pts.forEach((d) => { s += `<circle cx="${X(d).toFixed(1)}" cy="${Y(abDays[d].weight).toFixed(1)}" r="2.6" class="ab-dot"/>`; });
+  s += `<text x="${L}" y="${H - 6}" class="ab-axis">${abFmtShort(from)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" class="ab-axis">${abFmtShort(last)}</text></svg>`;
+  return s;
+}
+function abMetricChart() {
+  const f = AB_FIELDS.find((x) => x.k === abMetric);
+  const ds = abDates();
+  if (!ds.length) return '<div class="section-note">Noch keine Einträge.</div>';
+  const last = ds[ds.length - 1] > todayStr() ? ds[ds.length - 1] : todayStr();
+  const days = []; for (let i = 29; i >= 0; i--) days.push(addDaysToDateStr(last, -i));
+  const vals = days.map((d) => abNum((abDays[d] || {})[abMetric]));
+  const present = vals.filter((v) => v !== null);
+  if (!present.length) return '<div class="section-note">In den letzten 30 Tagen noch keine Werte.</div>';
+  const avg = abAvg(present);
+  const max = f.rating ? 10 : Math.max(...present) * 1.1 || 1;
+  const W = 340, H = 150, L = 6, R = 6, T = 10, B = 20;
+  const bw = (W - L - R) / days.length;
+  const Y = (v) => T + (1 - v / max) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="ab-svg" role="img" aria-label="${escapeHtml(f.label)}">`;
+  vals.forEach((v, i) => { if (v !== null) s += `<rect x="${(L + i * bw + 1).toFixed(1)}" y="${Y(v).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(H - B - Y(v)).toFixed(1)}" rx="2" class="ab-bar"/>`; });
+  s += `<line x1="${L}" x2="${W - R}" y1="${Y(avg)}" y2="${Y(avg)}" class="ab-goal"/>`;
+  s += `<text x="${L}" y="${H - 6}" class="ab-axis">${abFmtShort(days[0])}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" class="ab-axis">${abFmtShort(days[days.length - 1])}</text></svg>`;
+  const dec = f.dec;
+  return s + `<div class="ab-hint">Letzte 30 Tage · Ø ${dec === 0 ? abFmtInt(avg) : abF(avg, dec)} ${f.unit} · Max ${abFV(Math.max(...present), dec)} ${f.unit} · ${present.length} Einträge · gestrichelt = Durchschnitt</div>`;
+}
+
+// ----- Rekorde, Abzeichen, Auswertung -----
+function abRecords() {
+  const ds = abDates();
+  const best = (k) => { let b = null; ds.forEach((d) => { const v = abNum(abDays[d][k]); if (v !== null && (b === null || v > b.v)) b = { v, d }; }); return b; };
+  // beste Schlafwoche (Kalenderwoche, mind. 4 Werte)
+  const weeks = new Set(ds.map(mondayOfDateStr)); let bestSleepWeek = null;
+  weeks.forEach((mon) => {
+    const vals = abVals(abWeekDates(mon), 'sleep'); if (vals.length < 4) return;
+    const a = abAvg(vals); if (!bestSleepWeek || a > bestSleepWeek.v) bestSleepWeek = { v: a, d: mon };
+  });
+  return { steps: best('steps'), km: best('km'), hm: best('hm'), sleep: best('sleep'), bestSleepWeek };
+}
+function abTotals() {
+  const ds = abDates();
+  const sum = (k) => abVals(ds, k).reduce((a, b) => a + b, 0);
+  return { km: sum('km'), hm: sum('hm'), steps: sum('steps') };
+}
+function abBadges() {
+  const t = abTotals(); const ls = abLongestStreak();
+  const reachedMs = (abSettings.milestones || []).filter((m) => abReachedDate(m)).length;
+  const goalDone = abSettings.goal && abReachedDate(abSettings.goal);
+  const b = [];
+  [7, 14, 30, 60, 100].forEach((n) => b.push({ ic: '🔥', name: `${n} Tage Serie`, got: ls >= n, prog: `${Math.min(ls, n)}/${n} Tage` }));
+  [100, 250, 500, 900].forEach((n) => b.push({ ic: '🥾', name: n === 900 ? 'Sylt → Zugspitze (900 km)' : `${n} km gelaufen`, got: t.km >= n, prog: `${abF(Math.min(t.km, n), 1)}/${n} km` }));
+  b.push({ ic: '⛰️', name: 'Zugspitze (2.962 hm)', got: t.hm >= 2962, prog: `${abFmtInt(Math.min(t.hm, 2962))}/2.962 hm` });
+  b.push({ ic: '🏔️', name: 'Mount Everest (8.849 hm)', got: t.hm >= 8849, prog: `${abFmtInt(Math.min(t.hm, 8849))}/8.849 hm` });
+  b.push({ ic: '👟', name: '1 Mio. Schritte', got: t.steps >= 1000000, prog: `${abFmtInt(Math.min(t.steps, 1000000))}/1.000.000` });
+  if ((abSettings.milestones || []).length) b.push({ ic: '🎯', name: 'Alle Etappen', got: reachedMs === abSettings.milestones.length, prog: `${reachedMs}/${abSettings.milestones.length}` });
+  if (abSettings.goal) b.push({ ic: '🏆', name: 'Zielgewicht', got: !!goalDone, prog: goalDone ? 'erreicht' : 'offen' });
+  return b;
+}
+function abEvaluation() {
+  const ds = abDates();
+  const grp = (pred) => ds.filter((d) => { const s = abNum(abDays[d].sleep); return s !== null && pred(s); });
+  const good = grp((s) => s >= 7); const bad = grp((s) => s < 7);
+  const row = (k, label) => {
+    const a = abAvg(abVals(good, k)); const b = abAvg(abVals(bad, k));
+    if (abVals(good, k).length < 3 || abVals(bad, k).length < 3) return '';
+    return `<tr><td>${label}</td><td>${abF(a)}</td><td>${abF(b)}</td></tr>`;
+  };
+  const rows = row('energy', 'Energie') + row('hunger', 'Hunger') + row('satiety', 'Sättigung/Wohlgefühl');
+  if (!rows) return '<div class="section-note">Sobald es mindestens je 3 Tage mit ≥ 7 Std. und mit &lt; 7 Std. Schlaf gibt (jeweils mit dem passenden Rating), erscheint hier der Vergleich.</div>';
+  return `<table class="ab-table"><tr><th>Ø Rating (1–10)</th><th>Schlaf ≥ 7 h<br>(${good.length} Tage)</th><th>Schlaf &lt; 7 h<br>(${bad.length} Tage)</th></tr>${rows}</table>`;
+}
+
+// ----- Abschnitte -----
+function abSection(id, title, body) {
+  return `<details class="ab-card" data-ab-sec="${id}" ${abOpen[id] ? 'open' : ''}><summary>${title}</summary><div class="ab-card-body">${body}</div></details>`;
+}
+function abStat(label, value, sub) {
+  return `<div class="ab-stat"><div class="ab-stat-l">${label}</div><div class="ab-stat-v">${value}</div>${sub ? `<div class="ab-stat-s">${sub}</div>` : ''}</div>`;
+}
+function abOverviewHtml() {
+  const ds = abDates();
+  if (!ds.length) return `<div class="section-note">Noch keine Einträge. Der erste Tag, an dem du etwas einträgst, wird dein Starttag (geplant: ${abFmtDate(AB_PLANNED_START)}). Seine Werte gelten als Startwerte.</div>`;
+  const start = ds[0]; const today = todayStr();
+  const sw = abStartWeight(); const lw = abLastWeight();
+  const avgNow = lw ? abRolling7(lw.date) : null;
+  const avgStart = (() => { const w = abWeightDates(); return w.length ? abRolling7(w[0]) : null; })();
+  const diff = (lw && sw !== null) ? lw.value - sw : null;
+  const pct = (diff !== null && sw) ? (diff / sw) * 100 : null;
+  const diffAvg = (avgNow !== null && avgStart !== null) ? avgNow - avgStart : null;
+  const goal = abSettings.goal;
+  let goalBox = abStat('Ziel', 'nicht gesetzt', 'unter „Ziel & Etappen“');
+  let bar = '';
+  if (goal) {
+    const remain = lw ? lw.value - goal : null;
+    goalBox = abStat('Ziel', `${abF(goal)} kg`, remain === null ? '' : remain > 0 ? `noch ${abF(remain)} kg` : 'erreicht 🏆');
+    if (lw && sw !== null && sw > goal) {
+      const p = Math.max(0, Math.min(100, ((sw - lw.value) / (sw - goal)) * 100));
+      bar = `<div class="ab-progress"><div class="ab-progress-fill" style="width:${p.toFixed(1)}%"></div></div><div class="ab-hint">${abF(p, 1)} % des Weges von ${abF(sw)} kg zu ${abF(goal)} kg geschafft</div>`;
+    }
+  }
+  const fc = abForecast();
+  let fcBox = abStat('Prognose', '–', goal ? 'zu wenig Daten' : 'Ziel setzen');
+  if (fc) {
+    if (fc.state === 'ok') fcBox = abStat('Prognose', abFmtDate(fc.date), `bei ${abSigned(fc.perWeek, 2)} kg/Woche`);
+    else if (fc.state === 'reached') fcBox = abStat('Prognose', 'Ziel erreicht', '🏆');
+    else if (fc.state === 'flat') fcBox = abStat('Prognose', 'Gewicht stagniert', `${abSigned(fc.perWeek, 2)} kg/Woche`);
+    else if (fc.state === 'far') fcBox = abStat('Prognose', '> 3 Jahre', `${abSigned(fc.perWeek, 2)} kg/Woche`);
+    else fcBox = abStat('Prognose', '–', 'ab 5 Wägungen in 28 Tagen');
+  }
+  const dayNo = abDayDiff(start, today) + 1;
+  const se = abDays[start]; const te = abDays[today];
+  const fmtEntry = (e) => AB_FIELDS.filter((f) => abNum(e[f.k]) !== null).map((f) => `${f.label}: <b>${abFV(e[f.k], f.dec)}${f.unit ? ' ' + f.unit : ''}</b>`).join(' · ') + (e.note ? ` · „${escapeHtml(e.note)}“` : '');
+  return `<div class="ab-stats">
+      ${abStat('Starttag', abFmtDate(start), `Tag ${dayNo}`)}
+      ${abStat('Startgewicht', sw === null ? '–' : abF(sw) + ' kg', avgStart !== null ? `7-Tage-Ø ${abF(avgStart)} kg` : '')}
+      ${abStat('Aktuell', lw ? abF(lw.value) + ' kg' : '–', lw ? abFmtDate(lw.date) : '')}
+      ${abStat('7-Tage-Ø', avgNow !== null ? abF(avgNow, 2) + ' kg' : '–', diffAvg !== null ? `${abSigned(diffAvg, 2)} kg seit Start` : '')}
+      ${abStat('Veränderung', diff !== null ? abSigned(diff) + ' kg' : '–', pct !== null ? `${abSigned(pct, 1)} %` : '')}
+      ${goalBox}
+      ${fcBox}
+      ${abStat('Serie', `${abStreak()} Tage`, `längste: ${abLongestStreak()} · ${ds.length} Einträge`)}
+    </div>${bar}
+    <div class="ab-startvals"><b>Startwerte (${abFmtDate(start)}):</b> ${fmtEntry(se)}</div>
+    <div class="ab-startvals"><b>Heute:</b> ${te ? fmtEntry(te) : '<i>noch kein Eintrag</i>'}</div>`;
+}
+function abMilestonesHtml() {
+  const t = abTargets();
+  if (!t.length) return '<div class="section-note">Lege ein Zielgewicht und bis zu 10 Etappen (feste kg-Zahlen) fest.</div>';
+  const lw = abLastWeight(); let nextDone = false;
+  return '<ul class="ab-ms-list">' + t.map((x) => {
+    const d = abReachedDate(x.kg);
+    let status;
+    if (d) status = `✅ ${abFmtDate(d)}`;
+    else {
+      const rest = lw ? lw.value - x.kg : null;
+      const isNext = !nextDone; nextDone = true;
+      status = rest === null ? '—' : `${isNext ? '➡️ ' : ''}noch ${abF(rest)} kg`;
+    }
+    return `<li class="${d ? 'done' : ''}"><span>${x.goal ? '🏁 Ziel' : '🎯 Etappe'} ${abF(x.kg)} kg</span><span>${status}</span></li>`;
+  }).join('') + '</ul>';
+}
+function abKeepHtml() {
+  const today = todayStr(); const mon = mondayOfDateStr(today);
+  const dots = abWeekDates(mon).map((d, i) => `<div class="ab-dot-day ${abDays[d] ? 'on' : ''} ${d === today ? 'today' : ''} ${d > today ? 'future' : ''}"><span>${WEEKDAY_LABELS_DE[i]}</span><b>${abDays[d] ? '✓' : ''}</b></div>`).join('');
+  const ws = abWeekStats(mon);
+  const goalBar = (label, val, target, unit, dec) => {
+    if (!target) return '';
+    const v = val || 0; const p = Math.min(100, (v / target) * 100);
+    return `<div class="ab-goalrow"><div class="ab-goalrow-top"><span>${label}</span><span>${abF(v, dec)} / ${abF(target, dec)} ${unit}</span></div><div class="ab-progress small"><div class="ab-progress-fill ${p >= 100 ? 'full' : ''}" style="width:${p.toFixed(1)}%"></div></div></div>`;
+  };
+  const goals = goalBar('Schritte', ws.steps, abSettings.weeklySteps, '', 0) + goalBar('Kilometer', ws.km, abSettings.weeklyKm, 'km', 2) + goalBar('Höhenmeter', ws.hm, abSettings.weeklyHm, 'hm', 0);
+  const r = abRecords();
+  const rec = (ic, label, x, dec, unit) => `<li><span>${ic} ${label}</span><span>${x ? `<b>${abFV(x.v, dec)} ${unit}</b> · ${abFmtShort(x.d)}` : '–'}</span></li>`;
+  const badges = abBadges().map((b) => `<div class="ab-badge ${b.got ? 'got' : ''}" title="${escapeHtml(b.prog)}"><div class="ab-badge-ic">${b.ic}</div><div class="ab-badge-n">${escapeHtml(b.name)}</div><div class="ab-badge-p">${b.got ? 'geschafft' : escapeHtml(b.prog)}</div></div>`).join('');
+  return `<div class="ab-streak">🔥 Serie: <b>${abStreak()}</b> Tage · längste: <b>${abLongestStreak()}</b></div>
+    <div class="ab-weekdots">${dots}</div>
+    ${goals ? `<div class="ab-sub">Wochenziele (diese Woche)</div>${goals}` : '<div class="section-note">Wochenziele für Schritte, km und hm kannst du unter „Ziel & Etappen“ setzen.</div>'}
+    <div class="ab-sub">Persönliche Rekorde</div>
+    <ul class="ab-ms-list">
+      ${rec('👟', 'Meiste Schritte', r.steps, 0, '')}${rec('🥾', 'Längste Strecke', r.km, 2, 'km')}${rec('⛰️', 'Meiste Höhenmeter', r.hm, 0, 'hm')}${rec('😴', 'Längste Nacht', r.sleep, 1, 'h')}
+      <li><span>🌙 Beste Schlafwoche (Ø)</span><span>${r.bestSleepWeek ? `<b>${abF(r.bestSleepWeek.v, 1)} h</b> · KW ${isoWeekInfo(r.bestSleepWeek.d).week}` : '–'}</span></li>
+    </ul>
+    <div class="ab-sub">Abzeichen</div><div class="ab-badges">${badges}</div>`;
+}
+function abWeekHtml() {
+  const mon = abWeekStart;
+  const ws = abWeekStats(mon); const pv = abWeekStats(addDaysToDateStr(mon, -7));
+  const isNow = mon === mondayOfDateStr(todayStr());
+  const wd = (a, b, dec) => (a !== null && b !== null) ? ` <small>(${abSigned(a - b, dec)} ggü. Vorwoche)</small>` : '';
+  const w = abWeeks[mon] || {};
+  const sug = abAmpelSuggestion(mon);
+  const um = w.umfang || {};
+  const firstUm = (k) => { const ms = Object.keys(abWeeks).sort().filter((m) => abNum((abWeeks[m].umfang || {})[k]) !== null); return ms.length ? { m: ms[0], v: abWeeks[ms[0]].umfang[k] } : null; };
+  const prevUm = (k) => { const ms = Object.keys(abWeeks).sort().filter((m) => m < mon && abNum((abWeeks[m].umfang || {})[k]) !== null); return ms.length ? abWeeks[ms[ms.length - 1]].umfang[k] : null; };
+  const umRows = AB_UMFANG.filter(([k]) => abNum(um[k]) !== null).map(([k, l]) => {
+    const p = prevUm(k); const f = firstUm(k);
+    return `<tr><td>${l}</td><td><b>${abF(um[k])} cm</b></td><td>${p !== null ? abSigned(um[k] - p) : '–'}</td><td>${f && f.m !== mon ? abSigned(um[k] - f.v) : '–'}</td></tr>`;
+  }).join('');
+  const weekend = [0, 6].includes(new Date().getDay());
+  return `<div class="ab-weeknav"><button class="cal-nav-btn" id="ab-week-prev">‹</button><div><b>KW ${isoWeekInfo(mon).week}</b> · ${abFmtShort(mon)}–${abFmtShort(addDaysToDateStr(mon, 6))}${isNow ? ' (diese Woche)' : ''}</div><button class="cal-nav-btn" id="ab-week-next">›</button></div>
+    <ul class="ab-ms-list">
+      <li><span>⚖️ 7-Tage-Gewichtsschnitt</span><span><b>${abF(ws.weightAvg, 2)} kg</b>${wd(ws.weightAvg, pv.weightAvg, 2)}</span></li>
+      <li><span>📅 Einträge</span><span><b>${ws.n}</b> / 7 Tage</span></li>
+      <li><span>👟 Schritte (Summe · Ø/Tag)</span><span><b>${ws.steps !== null ? abFmtInt(ws.steps) : '–'}</b> · ${ws.stepsAvg !== null ? abFmtInt(ws.stepsAvg) : '–'}</span></li>
+      <li><span>🥾 Kilometer</span><span><b>${ws.km !== null ? abF(ws.km, 2) : '–'}</b>${wd(ws.km, pv.km, 2)}</span></li>
+      <li><span>⛰️ Höhenmeter</span><span><b>${ws.hm !== null ? abFmtInt(ws.hm) : '–'}</b></span></li>
+      <li><span>😴 Schlaf Ø</span><span><b>${abF(ws.sleepAvg)} h</b>${wd(ws.sleepAvg, pv.sleepAvg, 1)}</span></li>
+      <li><span>🍽️ Mahlzeiten Ø/Tag</span><span><b>${abF(ws.mealsAvg)}</b></span></li>
+      <li><span>😊 Sättigung/Wohlgefühl Ø</span><span><b>${abF(ws.satietyAvg)}</b></span></li>
+      <li><span>🍴 Hunger Ø</span><span><b>${abF(ws.hungerAvg)}</b></span></li>
+      <li><span>⚡ Energie Ø</span><span><b>${abF(ws.energyAvg)}</b></span></li>
+    </ul>
+    <div class="ab-sub">Wochennote</div>
+    <div class="ab-ampel-show">${w.ampel ? `${AB_AMPEL[w.ampel][0]} <b>${AB_AMPEL[w.ampel][1]}</b>` : '<i>noch keine Note</i>'}${sug ? ` <small>· Vorschlag: ${AB_AMPEL[sug][0]}</small>` : ''}</div>
+    ${w.note ? `<div class="ab-note">${escapeHtml(w.note)}</div>` : ''}
+    ${umRows ? `<table class="ab-table"><tr><th>Umfang</th><th>Wert</th><th>ggü. letzter</th><th>seit erstem</th></tr>${umRows}</table>` : '<div class="section-note">Noch keine Körperumfänge für diese Woche.</div>'}
+    <button class="btn ${weekend && isNow ? 'btn-primary' : 'btn-secondary'}" id="ab-week-edit">📏 Wochenwerte eintragen / ändern</button>`;
+}
+function abHistoryHtml() {
+  const ds = abDates().reverse();
+  if (!ds.length) return '<div class="section-note">Noch keine Einträge.</div>';
+  const rows = ds.slice(0, abHistN).map((d) => {
+    const e = abDays[d];
+    const parts = AB_FIELDS.filter((f) => abNum(e[f.k]) !== null).map((f) => `${abFV(e[f.k], f.dec)}${f.unit ? ' ' + f.unit : ''} ${f.rating ? f.label.split('/')[0] : f.k === 'weight' || f.k === 'km' || f.k === 'hm' || f.k === 'sleep' ? '' : f.label}`.trim());
+    return `<li data-ab-edit="${d}"><span class="ab-h-d">${abWeekdayShort(d)} ${abFmtDate(d)}</span><span class="ab-h-v">${parts.join(' · ')}${e.note ? ` · „${escapeHtml(e.note)}“` : ''}</span></li>`;
+  }).join('');
+  return `<ul class="ab-hist">${rows}</ul>${ds.length > abHistN ? '<button class="btn btn-secondary" id="ab-hist-more">Mehr anzeigen</button>' : ''}`;
+}
+
+function abRender() {
+  const root = document.getElementById('ab-root');
+  if (!root || !currentUser || !isAdmin(currentUser.name)) return;
+  if (!abWeekStart) abWeekStart = mondayOfDateStr(todayStr());
+  const today = todayStr();
+  const missingToday = !abDays[today] && (abDates().length > 0 || today >= AB_PLANNED_START);
+  const rangeChips = [['7', '7 Tage'], ['30', '30 Tage'], ['90', '90 Tage'], ['all', 'Alles']].map(([k, l]) => `<button class="ab-chip ${abRange === k ? 'on' : ''}" data-ab-range="${k}">${l}</button>`).join('');
+  const metricChips = AB_FIELDS.filter((f) => f.k !== 'weight').map((f) => `<button class="ab-chip ${abMetric === f.k ? 'on' : ''}" data-ab-metric="${f.k}">${f.label.split('/')[0]}</button>`).join('');
+  root.innerHTML = `
+    ${abBotMsg ? `<div class="ab-bot"><span class="ab-bot-name">🤖 ReinBot</span> ${escapeHtml(abBotMsg)}</div>` : ''}
+    ${missingToday ? '<div class="ab-remind">📝 Für heute fehlt noch dein Eintrag.</div>' : ''}
+    <button class="btn btn-primary" id="ab-add-today">➕ ${abDays[today] ? 'Heute bearbeiten' : 'Heute eintragen'}</button>
+    <div class="ab-btnrow"><button class="btn btn-secondary" id="ab-open-settings">🎯 Ziel & Etappen</button><button class="btn btn-secondary" id="ab-open-date">📅 Anderer Tag</button></div>
+    ${abSection('overview', '📊 Überblick', abOverviewHtml())}
+    ${abSection('chart', '📈 Verläufe', `<div class="ab-chips">${rangeChips}</div>${abWeightChart()}<div class="ab-hint">● Tageswerte · Linie = 7-Tage-Durchschnitt${abSettings.goal ? ' · gestrichelt = Ziel/Etappen' : ''}</div><div class="ab-sub">Weitere Werte</div><div class="ab-chips">${metricChips}</div>${abMetricChart()}`)}
+    ${abSection('mile', '🎯 Etappen & Ziel', abMilestonesHtml())}
+    ${abSection('keep', '🔥 Dranbleiben', abKeepHtml())}
+    ${abSection('week', '🗓️ Wochenrückblick', abWeekHtml())}
+    ${abSection('eval', '🔎 Auswertung', abEvaluation())}
+    ${abSection('hist', '📚 Alle Einträge', abHistoryHtml())}`;
+  const $ = (s) => root.querySelector(s);
+  $('#ab-add-today').addEventListener('click', () => openAbEntryModal(today));
+  $('#ab-open-settings').addEventListener('click', openAbSettingsModal);
+  $('#ab-open-date').addEventListener('click', () => openAbEntryModal(today));
+  root.querySelectorAll('details[data-ab-sec]').forEach((d) => d.addEventListener('toggle', () => { abOpen[d.dataset.abSec] = d.open; }));
+  root.querySelectorAll('[data-ab-range]').forEach((b) => b.addEventListener('click', () => { abRange = b.dataset.abRange; abRender(); }));
+  root.querySelectorAll('[data-ab-metric]').forEach((b) => b.addEventListener('click', () => { abMetric = b.dataset.abMetric; abRender(); }));
+  root.querySelectorAll('[data-ab-edit]').forEach((li) => li.addEventListener('click', () => openAbEntryModal(li.dataset.abEdit)));
+  const more = $('#ab-hist-more'); if (more) more.addEventListener('click', () => { abHistN += 30; abRender(); });
+  const wp = $('#ab-week-prev'); if (wp) wp.addEventListener('click', () => { abWeekStart = addDaysToDateStr(abWeekStart, -7); abRender(); });
+  const wn = $('#ab-week-next'); if (wn) wn.addEventListener('click', () => { abWeekStart = addDaysToDateStr(abWeekStart, 7); abRender(); });
+  const we = $('#ab-week-edit'); if (we) we.addEventListener('click', () => openAbWeekModal(abWeekStart));
+}
+function abOnOpen() {
+  abBotMsg = '';
+  abWeekStart = mondayOfDateStr(todayStr());
+  abRender();
+}
+
 document.getElementById('admin-backup-btn').addEventListener('click', exportBackup);
 
 // Tabs (scoped per tab-group: Admin screen, Aufgaben/Einkaufen screen, ...)
@@ -8260,6 +8939,9 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
     }
     if (btn.dataset.tab === 'aktuell-panel-gym') {
       onGymTabOpened();
+    }
+    if (btn.dataset.tab === 'admin-abnehmen') {
+      abOnOpen();
     }
   });
 });
@@ -8401,6 +9083,7 @@ function startAppListeners() {
   unsubscribers.push(subscribeSettingsOrder());
   unsubscribers.push(subscribeGymSettings());
   unsubscribers.push(subscribeGymDays());
+  if (isAdmin(currentUser.name)) unsubscribers.push(subscribeAbnehmen());
   unsubscribers.push(subscribeGames());
   unsubscribers.push(subscribeGameStats());
   unsubscribers.push(subscribeGroupGames());
