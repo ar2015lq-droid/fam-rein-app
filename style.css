@@ -1213,3 +1213,5 @@ textarea.important-input {
 @keyframes ab-gold-shimmer { 0% { background-position: 0 0, 0% 50%; } 100% { background-position: 0 0, 300% 50%; } }
 @keyframes ab-twinkle { 0%, 100% { opacity: 0.25; transform: scale(0.7); } 50% { opacity: 1; transform: scale(1.2); } }
 @media (prefers-reduced-motion: reduce) { .ab-frame-gold, .ab-spark { animation: none; } }
+
+.ab-val { fill: var(--text); font-size: 8px; font-weight: 700; }

@@ -8705,16 +8705,25 @@ function abMetricChart() {
   const present = vals.filter((v) => v !== null);
   if (!present.length) return '<div class="section-note">In den letzten 30 Tagen noch keine Werte.</div>';
   const avg = abAvg(present);
-  const max = f.rating ? 10 : Math.max(...present) * 1.1 || 1;
-  const W = 340, H = 150, L = 6, R = 6, T = 10, B = 20;
+  const top = f.rating ? 10 : (Math.max(...present) || 1);
+  const W = 340, H = 210, L = 38, R = 6, T = 40, B = 22;
   const bw = (W - L - R) / days.length;
-  const Y = (v) => T + (1 - v / max) * (H - T - B);
+  const Y = (v) => T + (1 - v / top) * (H - T - B);
   let s = `<svg viewBox="0 0 ${W} ${H}" class="ab-svg" role="img" aria-label="${escapeHtml(f.label)}">`;
-  vals.forEach((v, i) => { if (v !== null) s += `<rect x="${(L + i * bw + 1).toFixed(1)}" y="${Y(v).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(H - B - Y(v)).toFixed(1)}" rx="2" class="ab-bar"/>`; });
-  s += `<line x1="${L}" x2="${W - R}" y1="${Y(avg)}" y2="${Y(avg)}" class="ab-goal"/>`;
-  s += `<text x="${L}" y="${H - 6}" class="ab-axis">${abFmtShort(days[0])}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" class="ab-axis">${abFmtShort(days[days.length - 1])}</text></svg>`;
+  // Skala links mit Hilfslinien
+  const ticks = f.rating ? [0, 2, 4, 6, 8, 10] : abNiceTicks(0, top, 4);
+  ticks.forEach((t) => { s += `<line x1="${L}" x2="${W - R}" y1="${Y(t).toFixed(1)}" y2="${Y(t).toFixed(1)}" class="ab-grid"/><text x="${L - 4}" y="${(Y(t) + 3).toFixed(1)}" text-anchor="end" class="ab-axis">${abFV(t, t % 1 ? 1 : 0)}</text>`; });
+  vals.forEach((v, i) => {
+    if (v === null) return;
+    const x = L + i * bw; const cx = x + bw / 2;
+    s += `<rect x="${(x + 1).toFixed(1)}" y="${Y(v).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(H - B - Y(v)).toFixed(1)}" rx="2" class="ab-bar"/>`;
+    s += `<text transform="translate(${(cx + 2.5).toFixed(1)},${(Y(v) - 3).toFixed(1)}) rotate(-90)" class="ab-val">${abFV(v, f.dec)}</text>`;
+  });
+  s += `<line x1="${L}" x2="${W - R}" y1="${Y(avg).toFixed(1)}" y2="${Y(avg).toFixed(1)}" class="ab-goal"/>`;
+  [0, 7, 14, 21, 29].forEach((i) => { s += `<text x="${(L + i * bw + bw / 2).toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === 29 ? 'end' : 'middle'}" class="ab-axis">${abFmtShort(days[i])}</text>`; });
+  s += '</svg>';
   const dec = f.dec;
-  return s + `<div class="ab-hint">Letzte 30 Tage · Ø ${dec === 0 ? abFmtInt(avg) : abF(avg, dec)} ${f.unit} · Max ${abFV(Math.max(...present), dec)} ${f.unit} · ${present.length} Einträge · gestrichelt = Durchschnitt</div>`;
+  return s + `<div class="ab-hint">Letzte 30 Tage · Ø ${dec === 0 ? abFmtInt(avg) : abF(avg, dec)} ${f.unit} · Max ${abFV(Math.max(...present), dec)} ${f.unit} · Min ${abFV(Math.min(...present), dec)} ${f.unit} · ${present.length} Einträge · gestrichelt = Durchschnitt</div>`;
 }
 
 // ----- Rekorde, Abzeichen, Auswertung -----
