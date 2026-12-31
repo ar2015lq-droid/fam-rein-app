@@ -1157,7 +1157,10 @@ textarea.important-input {
 .ab-ms-list li, .ab-hist li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid rgba(128,128,128,0.2); font-size: 0.88rem; }
 .ab-ms-list li > span:last-child { text-align: right; min-width: 0; }
 .ab-ms-list li.done { color: var(--accent-green); }
-.ab-hist li { cursor: pointer; flex-direction: column; gap: 2px; }
+.ab-hist li { cursor: pointer; align-items: center; }
+.ab-h-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.ab-h-del { background: none; border: none; font-size: 1.2rem; padding: 6px 8px; cursor: pointer; flex: 0 0 auto; }
+#ab-reset-all { margin-top: 12px; }
 .ab-h-d { font-weight: 700; }
 .ab-h-v { color: var(--text-muted); font-size: 0.8rem; }
 .ab-streak { font-size: 1rem; margin-bottom: 8px; }

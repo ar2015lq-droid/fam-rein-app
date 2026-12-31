@@ -8866,13 +8866,14 @@ function abWeekHtml() {
 }
 function abHistoryHtml() {
   const ds = abDates().reverse();
-  if (!ds.length) return '<div class="section-note">Noch keine Einträge.</div>';
+  if (!ds.length && !Object.keys(abWeeks).length) return '<div class="section-note">Noch keine Einträge.</div>';
+  if (!ds.length) return '<div class="section-note">Keine Tageseinträge.</div><button class="btn btn-danger" id="ab-reset-all">🧹 Alle Einträge löschen (Testdaten)</button>';
   const rows = ds.slice(0, abHistN).map((d) => {
     const e = abDays[d];
     const parts = AB_FIELDS.filter((f) => abNum(e[f.k]) !== null).map((f) => `${abFV(e[f.k], f.dec)}${f.unit ? ' ' + f.unit : ''} ${f.rating ? f.label.split('/')[0] : f.k === 'weight' || f.k === 'km' || f.k === 'hm' || f.k === 'sleep' ? '' : f.label}`.trim());
-    return `<li data-ab-edit="${d}"><span class="ab-h-d">${abWeekdayShort(d)} ${abFmtDate(d)}</span><span class="ab-h-v">${parts.join(' · ')}${e.note ? ` · „${escapeHtml(e.note)}“` : ''}</span></li>`;
+    return `<li data-ab-edit="${d}"><div class="ab-h-main"><span class="ab-h-d">${abWeekdayShort(d)} ${abFmtDate(d)}</span><span class="ab-h-v">${parts.join(' · ')}${e.note ? ` · „${escapeHtml(e.note)}“` : ''}</span></div><button type="button" class="ab-h-del" data-ab-del="${d}" title="Tag löschen" aria-label="Tag ${abFmtDate(d)} löschen">🗑️</button></li>`;
   }).join('');
-  return `<ul class="ab-hist">${rows}</ul>${ds.length > abHistN ? '<button class="btn btn-secondary" id="ab-hist-more">Mehr anzeigen</button>' : ''}`;
+  return `<ul class="ab-hist">${rows}</ul>${ds.length > abHistN ? '<button class="btn btn-secondary" id="ab-hist-more">Mehr anzeigen</button>' : ''}<button class="btn btn-danger" id="ab-reset-all">🧹 Alle Einträge löschen (Testdaten)</button>`;
 }
 
 function abRender() {
@@ -8903,10 +8904,36 @@ function abRender() {
   root.querySelectorAll('[data-ab-range]').forEach((b) => b.addEventListener('click', () => { abRange = b.dataset.abRange; abRender(); }));
   root.querySelectorAll('[data-ab-metric]').forEach((b) => b.addEventListener('click', () => { abMetric = b.dataset.abMetric; abRender(); }));
   root.querySelectorAll('[data-ab-edit]').forEach((li) => li.addEventListener('click', () => openAbEntryModal(li.dataset.abEdit)));
+  root.querySelectorAll('[data-ab-del]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); abDeleteDay(b.dataset.abDel); }));
+  const rs = $('#ab-reset-all'); if (rs) rs.addEventListener('click', abResetAll);
   const more = $('#ab-hist-more'); if (more) more.addEventListener('click', () => { abHistN += 30; abRender(); });
   const wp = $('#ab-week-prev'); if (wp) wp.addEventListener('click', () => { abWeekStart = addDaysToDateStr(abWeekStart, -7); abRender(); });
   const wn = $('#ab-week-next'); if (wn) wn.addEventListener('click', () => { abWeekStart = addDaysToDateStr(abWeekStart, 7); abRender(); });
   const we = $('#ab-week-edit'); if (we) we.addEventListener('click', () => openAbWeekModal(abWeekStart));
+}
+async function abDeleteDay(date) {
+  if (!currentUser || !isAdmin(currentUser.name) || !abDays[date]) return;
+  const ok = await confirmModal('Tag löschen?', `Der Eintrag vom ${abFmtDate(date)} wird endgültig gelöscht.`);
+  if (!ok) return;
+  try { await db.collection('abnehmenDays').doc(date).delete(); toast('Tag gelöscht.'); }
+  catch (err) { console.error(err); toast('Fehler: ' + err.message); }
+}
+// Löscht alle Tageseinträge und Wochenwerte (Ziel & Etappen bleiben erhalten)
+async function abResetAll() {
+  if (!currentUser || !isAdmin(currentUser.name)) return;
+  const nDays = Object.keys(abDays).length; const nWeeks = Object.keys(abWeeks).length;
+  const ok = await confirmModal('Alles löschen?', `${nDays} Tageseinträge und ${nWeeks} Wochenwerte werden endgültig gelöscht. Ziel & Etappen bleiben erhalten. Das kann nicht rückgängig gemacht werden.`, 'Alles löschen');
+  if (!ok) return;
+  try {
+    const refs = Object.keys(abDays).map((d) => db.collection('abnehmenDays').doc(d)).concat(Object.keys(abWeeks).map((w) => db.collection('abnehmenWeeks').doc(w)));
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = db.batch();
+      refs.slice(i, i + 400).forEach((r) => batch.delete(r));
+      await batch.commit();
+    }
+    abBotMsg = '';
+    toast('Alle Abnehmen-Einträge gelöscht.');
+  } catch (err) { console.error(err); toast('Fehler beim Löschen: ' + err.message); }
 }
 function abOnOpen() {
   abBotMsg = '';
